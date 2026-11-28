@@ -314,11 +314,15 @@ def get_forbidden_discard_families_after_self_furo(snapshot, actor):
     if int(last_action.get("actor", -1)) != int(actor):
         return set()
 
-    action_type = str(last_action.get("type") or "")
+    return get_forbidden_discard_families_after_call(last_action)
+
+
+def get_forbidden_discard_families_after_call(action):
+    action_type = str(action.get("type") or "")
     if action_type not in ("chi", "pon"):
         return set()
 
-    called_tile = str(last_action.get("pai") or "")
+    called_tile = str(action.get("pai") or "")
     called_family = normalize_tile_family(called_tile)
     forbidden = {called_family}
 
@@ -329,7 +333,7 @@ def get_forbidden_discard_families_after_self_furo(snapshot, actor):
     if len(normalized) != 2 or normalized[0] not in "123456789" or normalized[1] not in ("m", "p", "s"):
         return forbidden
 
-    consumed = list(last_action.get("consumed") or [])
+    consumed = list(action.get("consumed") or [])
     consumed_numbers = []
     for tile in consumed:
         family = normalize_tile_family(tile)

@@ -2,24 +2,17 @@ import copy
 from itertools import combinations, product
 
 from . import snapshot_state
-from .rule_kernel import can_declare_ron, get_valid_riichi_discards
+from .rule_kernel import get_valid_riichi_discards, wall_remaining
 from .seat import normalize_seat
 from .service_helpers import (
     actor_just_drew,
+    get_forbidden_discard_families_after_call,
     get_forbidden_discard_families_after_self_furo,
     get_pon_tiles,
     normalize_tile_family,
     sort_tiles,
     unique_preserving_order,
 )
-def can_resolve_hora_reaction(snapshot, winner, target, win_tile):
-    del target, win_tile
-    try:
-        return bool(can_declare_ron(snapshot, int(winner)))
-    except Exception:  # pylint: disable=broad-except
-        return False
-
-
 def build_legal_actions(
     snapshot,
     controlled_seat,
@@ -30,7 +23,7 @@ def build_legal_actions(
     can_declare_kyuushu_kyuuhai,
     get_ankan_candidates,
     get_legal_kan_actions,
-    build_local_reaction_actions,
+    reaction_candidates,
     debug=None,
 ):
     controlled_seat = normalize_seat(controlled_seat)
@@ -233,7 +226,7 @@ def build_legal_actions(
         controlled_reaction = next((item for item in reaction_window.get("reactions", []) if item.get("seat") == controlled_seat), None)
         if not controlled_reaction:
             return []
-        return build_local_reaction_actions(snapshot, controlled_seat)
+        return reaction_candidates(snapshot, controlled_seat)
 
     if snapshot["phase"] == "reach_declaration":
         actor = snapshot["currentActor"]
@@ -389,90 +382,62 @@ def _build_local_chi_actions(snapshot, actor, called_tile):
     return actions
 
 
-def _build_local_reaction_actions(snapshot, actor, *, can_resolve_hora_reaction):
-    if snapshot["phase"] == "kan_reaction_window":
-        pending_kan = snapshot.get("pendingKan") or {}
-        kan_actor = int(pending_kan.get("actor", snapshot.get("currentActor", 0)))
-        kan_tile = str(pending_kan.get("pai") or "")
-        legal_actions = []
-        if can_resolve_hora_reaction(snapshot, actor, kan_actor, kan_tile):
-            legal_actions.append(
-                {
-                    "id": "reaction:hora",
-                    "type": "hora",
-                    "variant": "hora",
-                    "actor": actor,
-                    "label": "Ron",
-                    "pai": kan_tile,
+def _has_discard_after_call(hand, action):
+    remaining = list(hand)
+    for tile in action["consumed"]:
+        remaining.remove(tile)
+    forbidden = get_forbidden_discard_families_after_call(action)
+    return any(normalize_tile_family(tile) not in forbidden for tile in remaining)
+
+
+def build_reaction_candidates(snapshot, actor, *, can_resolve_hora_reaction):
+    """Enumerate executable choices from a pending event, before anyone responds."""
+    phase = snapshot.get("phase")
+    if phase == "reaction_window":
+        trigger = snapshot.get("pendingDiscard")
+    elif phase == "kan_reaction_window":
+        trigger = snapshot.get("pendingKan")
+    else:
+        return []
+    if not trigger:
+        return []
+    target = int(trigger["actor"])
+    called_tile = trigger["pai"]
+    if actor == target or not called_tile or called_tile == "?":
+        return []
+
+    actions = []
+    if can_resolve_hora_reaction(snapshot, actor):
+        actions.append({
+            "id": "reaction:hora", "type": "hora", "variant": "hora",
+            "actor": actor, "target": target, "label": "Ron", "pai": called_tile,
+        })
+
+    if (phase == "reaction_window" and wall_remaining(snapshot) > 0
+            and not snapshot["riichiAccepted"][actor]):
+        hand = snapshot["hands"][actor]
+        matching = [tile for tile in hand if normalize_tile_family(tile) == normalize_tile_family(called_tile)]
+        kans = sum(meld.get("type") in ("daiminkan", "ankan", "kakan")
+                   for melds in snapshot["melds"] for meld in melds)
+        for kind, label, count in (("pon", "Pon", 2), ("daiminkan", "Kan", 3)):
+            if kind == "daiminkan" and kans >= 4:
+                continue
+            for consumed in _unique_consumed_combinations(matching, count):
+                action = {
+                    "id": f"reaction:{kind}:{','.join(consumed)}",
+                    "type": kind, "variant": kind, "actor": actor, "target": target,
+                    "label": label, "pai": called_tile, "consumed": consumed,
                 }
-            )
-        if legal_actions:
-            legal_actions.append(
-                {
-                    "id": "reaction:none",
-                    "type": "none",
-                    "variant": "none",
-                    "actor": actor,
-                    "label": "Pass",
-                }
-            )
-        return legal_actions
+                if kind == "daiminkan" or _has_discard_after_call(hand, action):
+                    actions.append(action)
+        if actor == (target + 1) % 4:
+            actions.extend({**action, "target": target}
+                           for action in _build_local_chi_actions(snapshot, actor, called_tile)
+                           if _has_discard_after_call(hand, action))
 
-    reaction_window = snapshot.get("reactionWindow") or {}
-    discard = reaction_window.get("discard") or {}
-    discard_actor = int(discard.get("actor", -1))
-    called_tile = str(discard.get("pai") or "")
-    target_actor = int(discard.get("targetActor", -1))
-    legal_actions = []
-
-    if can_resolve_hora_reaction(snapshot, actor, discard_actor, called_tile):
-        legal_actions.append(
-            {
-                "id": "reaction:hora",
-                "type": "hora",
-                "variant": "hora",
-                "actor": actor,
-                "label": "Ron",
-                "pai": called_tile,
-            }
-        )
-
-    if not snapshot.get("riichiAccepted", [False, False, False, False])[actor]:
-        hand = list(snapshot.get("hands", [[], [], [], []])[actor])
-        matching_tiles = [tile for tile in hand if normalize_tile_family(tile) == normalize_tile_family(called_tile)]
-        for consumed in _unique_consumed_combinations(matching_tiles, 2):
-            consumed_id = ",".join(consumed)
-            legal_actions.append({
-                    "id": f"reaction:pon:{consumed_id}",
-                    "type": "pon",
-                    "variant": "pon",
-                    "actor": actor,
-                    "label": "Pon",
-                    "pai": called_tile,
-                    "consumed": copy.deepcopy(consumed),
-                })
-        for consumed in _unique_consumed_combinations(matching_tiles, 3):
-            consumed_id = ",".join(consumed)
-            legal_actions.append({
-                    "id": f"reaction:daiminkan:{consumed_id}",
-                    "type": "daiminkan",
-                    "variant": "daiminkan",
-                    "actor": actor,
-                    "label": "Kan",
-                    "pai": called_tile,
-                    "consumed": copy.deepcopy(consumed),
-                })
-        if actor == target_actor:
-            legal_actions.extend(_build_local_chi_actions(snapshot, actor, called_tile))
-
-    if legal_actions:
-        legal_actions.append(
-            {
-                "id": "reaction:none",
-                "type": "none",
-                "variant": "none",
-                "actor": actor,
-                "label": "Pass",
-            }
-        )
-    return legal_actions
+    if actions:
+        actions.append({
+            "id": "reaction:none", "type": "none", "variant": "none",
+            "actor": actor, "label": "Pass",
+        })
+    return actions

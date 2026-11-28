@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from . import game_tree
 from . import legal_actions
+from .reaction_decision_history import mark_reaction_resolved
 from . import snapshot_state
 from .hora_calculation import compute_hora_result
 from .rule_kernel import can_declare_riichi, can_declare_tsumo
@@ -22,8 +23,6 @@ from .service_helpers import (
 
 @dataclass
 class ReviewSessionDependencies:
-    get_active_reaction_window: Callable[[dict[str, Any]], dict[str, Any]]
-    build_local_reaction_actions: Callable[..., list[dict[str, Any]]]
     build_legal_actions: Callable[..., list[dict[str, Any]]]
     refresh_reused_child: Callable[..., None]
     create_node: Callable[..., str]
@@ -57,90 +56,25 @@ class ReviewSession:
         if not self.state["gameLoaded"] or not self.state["game"]:
             raise ValueError("No active game is loaded.")
 
-    def find_user_reaction_response(self, snapshot, action_type):
-        reaction_window = self.dependencies.get_active_reaction_window(snapshot)
-        for item in reaction_window.get("reactions", []):
-            if item.get("seat") != self.state["controlledSeat"]:
+    def _user_reaction_choice(self, snapshot, action_type, variant, candidate_id):
+        seat = self.state["controlledSeat"]
+        candidates = self.dependencies.build_legal_actions(snapshot, controlled_seat=seat)
+        for candidate in candidates:
+            if candidate["type"] != action_type:
                 continue
-
-            response = item.get("response") or {}
-            response_type = response.get("type")
-            if action_type == "none" and response_type == "none":
-                return {"seat": self.state["controlledSeat"], "response": response, "priority": 0}
-            if action_type == response_type:
-                if action_type == "chi":
+            if candidate_id is not None:
+                if candidate["id"] != candidate_id:
                     continue
-                return {
-                    "seat": self.state["controlledSeat"],
-                    "response": response,
-                    "priority": self.round_actions.get_reaction_priority(response_type),
-                }
-
-        if action_type == "none":
+            elif variant is not None and candidate["variant"] != variant:
+                continue
+            response = copy.deepcopy(candidate)
+            del response["id"]
             return {
-                "seat": self.state["controlledSeat"],
-                "response": {"type": "none", "actor": self.state["controlledSeat"]},
-                "priority": 0,
+                "seat": seat,
+                "response": response,
+                "priority": self.round_actions.get_reaction_priority(response["type"]),
             }
-        return None
-
-    def synthesize_user_reaction_response(self, snapshot, action_type, variant=None, candidate_id=None):
-        actor = self.state["controlledSeat"]
-        reaction_entries = self.dependencies.build_local_reaction_actions(snapshot, actor)
-        pending_discard = snapshot.get("pendingDiscard") or {}
-        pending_kan = snapshot.get("pendingKan") or {}
-
-        if action_type == "none":
-            return {
-                "seat": self.state["controlledSeat"],
-                "response": {
-                    "type": "none",
-                    "actor": actor,
-                    "variant": "none",
-                    "label": "Pass",
-                },
-                "priority": 0,
-            }
-
-        target_entry = next(
-            (
-                entry for entry in reaction_entries
-                if (
-                    (candidate_id is not None and entry.get("id") == candidate_id)
-                    or (
-                        candidate_id is None
-                        and entry.get("type") == action_type
-                        and (variant is None or entry.get("variant") == variant)
-                    )
-                )
-            ),
-            None,
-        )
-        if not target_entry:
-            return None
-
-        response = {
-            "type": action_type,
-            "actor": actor,
-            "target": pending_discard.get("actor", pending_kan.get("actor")),
-            "pai": target_entry.get("pai") or pending_discard.get("pai") or pending_kan.get("pai"),
-            "variant": target_entry.get("variant") or action_type,
-            "label": target_entry.get("label"),
-            "consumed": copy.deepcopy(target_entry.get("consumed") or []),
-            "meta": {
-                "source": "local-legal-actions",
-            },
-        }
-        if action_type == "pon" and not response["consumed"]:
-            response["consumed"] = [response["pai"], response["pai"]]
-        if action_type == "daiminkan" and not response["consumed"]:
-            response["consumed"] = [response["pai"], response["pai"], response["pai"]]
-
-        return {
-            "seat": actor,
-            "response": response,
-            "priority": self.round_actions.get_reaction_priority(action_type),
-        }
+        raise ValueError(f"Unsupported or unavailable reaction action: {action_type} ({variant})")
 
     def build_action_payload(self, action_type, *, pai=None, variant=None, source="user_review"):
         action = {
@@ -169,12 +103,6 @@ class ReviewSession:
                 tile,
                 tsumogiri,
             )
-            snapshot_state.persist(next_snapshot)
-            next_snapshot["reactionWindow"] = (
-                None
-                if self.state.get("mode") == "play"
-                else self.round_actions.evaluate_reactions(next_snapshot)
-            )
             action = self.build_action_payload("dahai", pai=tile, source=source)
             action["riichi"] = True
             action["tsumogiri"] = bool(from_drawn)
@@ -185,11 +113,6 @@ class ReviewSession:
             actor,
             tile,
             from_drawn=from_drawn,
-        )
-        next_snapshot["reactionWindow"] = (
-            None
-            if self.state.get("mode") == "play"
-            else self.round_actions.evaluate_reactions(next_snapshot)
         )
         action = self.build_action_payload("dahai", pai=tile, source=source)
         action["tsumogiri"] = bool(from_drawn)
@@ -319,20 +242,24 @@ class ReviewSession:
         raise ValueError(f"Unsupported discard-phase special action: {action_type} ({variant})")
 
     def create_reaction_snapshot(self, parent_snapshot, action_type, variant=None, candidate_id=None):
-        selected = (
-            self.synthesize_user_reaction_response(parent_snapshot, action_type, variant, candidate_id)
-            if candidate_id
-            else self.find_user_reaction_response(parent_snapshot, action_type)
-        )
-        if selected is None:
-            selected = self.synthesize_user_reaction_response(parent_snapshot, action_type, variant)
-        if selected is None:
-            raise ValueError(f"Unsupported or unavailable reaction action: {action_type} ({variant})")
         next_snapshot = copy.deepcopy(parent_snapshot)
-        self.round_actions.apply_reaction_action(next_snapshot, selected)
+        window = self.round_actions.prepare_reactions(next_snapshot)
+        selected = self._user_reaction_choice(next_snapshot, action_type, variant, candidate_id)
+        seat = selected["seat"]
+        window["reactions"] = [
+            selected if item.get("seat") == seat else item for item in window["reactions"]
+        ]
+        # A person's choice only resolves their own response. Other seats may
+        # already have a higher-priority call (or any call if this seat passes).
+        trigger = window["kan"] if next_snapshot["phase"] == "kan_reaction_window" else window["discard"]
+        effective = self.round_actions.select_reaction(window["reactions"], int(trigger["actor"]))
+        window["selected"] = copy.deepcopy(effective)
+        mark_reaction_resolved(window, seat)
         action = copy.deepcopy(selected["response"])
         action["source"] = "user_reaction"
-        if action.get("type") == "none":
+        if action["type"] != "none" and effective["seat"] == seat:
+            self.round_actions.apply_reaction_action(next_snapshot, effective)
+        else:
             action["decisionOnly"] = True
         return next_snapshot, selected, action
 

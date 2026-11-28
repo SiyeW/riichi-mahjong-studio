@@ -324,10 +324,6 @@ REVIEW_SESSION = review_session.ReviewSession(
     ENGINE_MANAGEMENT,
     GAME_FLOW,
     review_session.ReviewSessionDependencies(
-        get_active_reaction_window=reaction_decision_history.get_active_reaction_window,
-        build_local_reaction_actions=lambda *args, **kwargs: _build_local_reaction_actions(
-            *args, **kwargs
-        ),
         build_legal_actions=lambda *args, **kwargs: build_legal_actions(
             *args, **kwargs
         ),
@@ -481,7 +477,9 @@ def choose_ai_action_for_current_node(snapshot, seat, model_path):
     )
 
 
-def choose_ai_action_for_snapshot(snapshot, seat, model_path, *, accumulate_thinking=True):
+def choose_ai_action_for_snapshot(snapshot, seat, model_path, *, candidates=None, accumulate_thinking=True):
+    if candidates is None:
+        candidates = build_legal_actions(snapshot, controlled_seat=seat)
     bundle = MJAI_STREAMS.build_uncached_bundle(snapshot, seat)
     return choose_ai_action(
         ACTION_RECOMMENDATIONS,
@@ -492,7 +490,7 @@ def choose_ai_action_for_snapshot(snapshot, seat, model_path, *, accumulate_thin
         mjai_prefix_hashes=bundle["prefixHashes"],
         mjai_events_hash=bundle["eventHash"],
         accumulate_thinking=accumulate_thinking,
-        legal_actions=build_legal_actions(snapshot, controlled_seat=seat),
+        legal_actions=candidates,
     )
 
 
@@ -510,7 +508,7 @@ def build_legal_actions(snapshot, controlled_seat=None):
         get_legal_kan_actions=lambda snapshot, actor: legal_actions.get_legal_kan_actions(
             snapshot, actor
         ),
-        build_local_reaction_actions=_build_local_reaction_actions,
+        reaction_candidates=ROUND_ACTIONS.reaction_candidates,
         debug=debug_flow,
     )
 
@@ -603,14 +601,6 @@ VIEW_BUILDER = renderer_view.RendererView(
         begin_visit=VIEW_CONTEXT.begin_visit,
     ),
 )
-
-
-def _build_local_reaction_actions(snapshot, actor):
-    return legal_actions._build_local_reaction_actions(
-        snapshot,
-        actor,
-        can_resolve_hora_reaction=ROUND_ACTIONS.can_resolve_hora_reaction,
-    )
 
 
 def _prewarm_record_action_engine(seat):

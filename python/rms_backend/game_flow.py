@@ -192,16 +192,12 @@ class GameFlow:
         Rule timing: before the next draw (none) or before the meld.
         (pon/chi/daiminkan). Hora (ron) does NOT accept riichi.
         """
-        self.dependencies.apply_pending_seat_switch(snapshot)
-        reaction_window = snapshot.get("reactionWindow")
-        if not isinstance(reaction_window, dict) or not isinstance(
-            reaction_window.get("selected"), dict
-        ):
-            snapshot["reactionWindow"] = self.round_actions.evaluate_reactions(snapshot)
+        switched = self.dependencies.apply_pending_seat_switch(snapshot)
+        window = self.round_actions.prepare_reactions(snapshot, refresh=bool(switched))
         if self.dependencies.controlled_seat_has_pending_action(snapshot):
             return
 
-        selected = snapshot["reactionWindow"]["selected"]
+        selected = window["selected"]
         resolution_snapshot = self.dependencies.materialize_automatic_reaction_decisions(game, snapshot, selected)
         next_snapshot = copy.deepcopy(resolution_snapshot)
         selected = next_snapshot["reactionWindow"]["selected"]
@@ -279,18 +275,12 @@ class GameFlow:
 
     def advance_kan_reaction_window(self, game, snapshot):
         """Resolve kan reaction window by creating a child node."""
-        self.dependencies.apply_pending_seat_switch(snapshot)
-        reaction_window = snapshot.get("kanReactionWindow")
-        if not isinstance(reaction_window, dict) or not isinstance(
-            reaction_window.get("selected"), dict
-        ):
-            snapshot["kanReactionWindow"] = self.round_actions.build_kan_reaction_window(
-                snapshot
-            )
+        switched = self.dependencies.apply_pending_seat_switch(snapshot)
+        window = self.round_actions.prepare_reactions(snapshot, refresh=bool(switched))
         if self.dependencies.controlled_seat_has_pending_action(snapshot):
             return
 
-        selected = snapshot["kanReactionWindow"]["selected"]
+        selected = window["selected"]
         resolution_snapshot = self.dependencies.materialize_automatic_reaction_decisions(game, snapshot, selected)
         next_snapshot = copy.deepcopy(resolution_snapshot)
         selected = next_snapshot["kanReactionWindow"]["selected"]

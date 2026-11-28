@@ -9,8 +9,9 @@ from typing import Any, Callable
 from . import legal_actions
 from . import snapshot_state
 from .hora_calculation import compute_hora_result
+from .reaction_decision_history import get_active_reaction_window, reaction_window_field, reaction_window_prepared
+from .rule_kernel import can_declare_ron
 from .service_helpers import (
-    get_reaction_expected_hand_count,
     get_reaction_hand_consumed,
     get_pon_tiles,
     normalize_tile_family,
@@ -239,13 +240,8 @@ class RoundActions:
         return priorities.get(action_type, -1)
 
 
-    def can_resolve_hora_reaction(self, snapshot, winner, target, win_tile):
-        return legal_actions.can_resolve_hora_reaction(
-            snapshot,
-            winner,
-            target,
-            win_tile,
-        )
+    def can_resolve_hora_reaction(self, snapshot, winner):
+        return can_declare_ron(snapshot, winner)
 
 
     def normalize_called_tile(self, snapshot, actor, tile):
@@ -322,58 +318,73 @@ class RoundActions:
         snapshot_state.persist(snapshot)
 
 
+    def reaction_candidates(self, snapshot, seat):
+        return legal_actions.build_reaction_candidates(
+            snapshot, seat, can_resolve_hora_reaction=self.can_resolve_hora_reaction,
+        )
+
     def build_kan_reaction_window(self, snapshot):
-        snapshot_state.sync(snapshot)
-        pending_kan = snapshot.get("pendingKan")
-        if not pending_kan:
-            return None
+        return self._collect_reactions(snapshot, "pendingKan", "kan")
 
-        actor = int(pending_kan["actor"])
-        seats_in_order = [((actor + offset) % 4) for offset in range(1, 4)]
-        reactions = []
-        reaction_thinking_time_s = 0.0
-
-        for seat in seats_in_order:
-            model_path = self.dependencies.action_weight_path()
-            try:
-                response = self.dependencies.choose_ai_action(snapshot, seat, model_path, accumulate_thinking=False)
-            except Exception as error:  # pylint: disable=broad-except
-                response = {
-                    "type": "none",
-                    "actor": seat,
-                    "variant": "none",
-                    "label": "Pass",
-                    "meta": {
-                        "skip_reason": "kan_reaction_error",
-                        "error": str(error),
-                    },
-                }
-            reaction_thinking_time_s = max(
-                reaction_thinking_time_s,
-                float(((response.get("meta") or {}).get("thinking_time_s") or 0.0)),
-            )
-            reaction_type = response.get("type", "none")
-            if reaction_type == "hora":
-                if not self.can_resolve_hora_reaction(snapshot, seat, actor, pending_kan.get("pai")):
-                    response = {"type": "none", "actor": seat, "variant": "none", "label": "Pass"}
-                    reaction_type = "none"
+    def prepare_reactions(self, snapshot, *, refresh=False):
+        field = reaction_window_field(snapshot)
+        if field is None:
+            raise ValueError("The current state is not waiting for a reaction.")
+        if refresh or not reaction_window_prepared(snapshot, self.dependencies.controlled_seat()):
+            if field == "kanReactionWindow":
+                snapshot[field] = self.build_kan_reaction_window(snapshot)
             else:
-                response = {"type": "none", "actor": seat, "variant": "none", "label": "Pass"}
-                reaction_type = "none"
-            reactions.append(
-                {
-                    "seat": seat,
-                    "response": response,
-                    "priority": self.get_reaction_priority(reaction_type),
-                }
-            )
+                snapshot[field] = self.evaluate_reactions(snapshot)
+        return snapshot[field]
 
-        selected = max(reactions, key=lambda item: (item["priority"], -seats_in_order.index(item["seat"])))
+    @staticmethod
+    def select_reaction(reactions, triggering_seat):
+        return max(reactions, key=lambda item: (
+            item["priority"], -((item["seat"] - triggering_seat) % 4),
+        ))
+
+    def _collect_reactions(self, snapshot, pending_key, window_key):
+        snapshot_state.sync(snapshot)
+        trigger = snapshot.get(pending_key)
+        if not trigger:
+            raise ValueError(f"Missing {pending_key} in the reaction phase.")
+        triggering_seat = int(trigger["actor"])
+        controlled_seat = self.dependencies.controlled_seat()
+        previous = get_active_reaction_window(snapshot)
+        resolved = {
+            item["seat"]: item for item in previous.get("reactions", [])
+            if item.get("seat") in previous.get("resolvedSeats", [])
+        }
+        reactions = []
+        thinking_time = 0.0
+        for offset in range(1, 4):
+            seat = (triggering_seat + offset) % 4
+            if seat in resolved:
+                reactions.append(copy.deepcopy(resolved[seat]))
+                continue
+            response = {"type": "none", "actor": seat, "variant": "none", "label": "Pass"}
+            if seat != controlled_seat:
+                candidates = self.reaction_candidates(snapshot, seat)
+                if candidates:
+                    response = self.dependencies.choose_ai_action(
+                        snapshot, seat, self.dependencies.action_weight_path(),
+                        candidates=candidates, accumulate_thinking=False,
+                    )
+                    thinking_time = max(thinking_time, float(
+                        (response.get("meta") or {}).get("thinking_time_s") or 0.0
+                    ))
+            reactions.append({
+                "seat": seat,
+                "response": response,
+                "priority": self.get_reaction_priority(response["type"]),
+            })
         return {
-            "kan": copy.deepcopy(pending_kan),
+            window_key: copy.deepcopy(trigger),
             "reactions": reactions,
-            "selected": copy.deepcopy(selected),
-            "thinkingTimeS": reaction_thinking_time_s,
+            "selected": copy.deepcopy(self.select_reaction(reactions, triggering_seat)),
+            "thinkingTimeS": thinking_time,
+            "awaitingSeat": controlled_seat,
+            **({"resolvedSeats": list(resolved)} if resolved else {}),
         }
 
 
@@ -400,8 +411,7 @@ class RoundActions:
         snapshot["actionHistory"].append(copy.deepcopy(response))
         snapshot["currentActor"] = actor
         snapshot["phase"] = "kan_reaction_window"
-        snapshot_state.persist(snapshot)
-        snapshot["kanReactionWindow"] = self.build_kan_reaction_window(snapshot)
+        snapshot["kanReactionWindow"] = None
         snapshot_state.persist(snapshot)
 
 
@@ -435,109 +445,7 @@ class RoundActions:
 
 
     def evaluate_reactions(self, snapshot):
-        snapshot_state.sync(snapshot)
-        pending_discard = snapshot.get("pendingDiscard")
-        if not pending_discard:
-            return None
-
-        discard_actor = pending_discard["actor"]
-        seats_in_order = [((discard_actor + offset) % 4) for offset in range(1, 4)]
-        reactions = []
-        reaction_thinking_time_s = 0.0
-
-        for seat in seats_in_order:
-            if seat == self.dependencies.controlled_seat():
-                response = {"type": "none", "actor": seat, "variant": "none", "label": "Pass"}
-            else:
-                model_path = self.dependencies.action_weight_path()
-                try:
-                    response = self.dependencies.choose_ai_action(snapshot, seat, model_path, accumulate_thinking=False)
-                except Exception as error:  # pylint: disable=broad-except
-                    response = {
-                        "type": "none",
-                        "actor": seat,
-                        "variant": "none",
-                        "label": "Pass",
-                        "meta": {
-                            "skip_reason": "reaction_error",
-                            "error": str(error),
-                        },
-                    }
-            reaction_thinking_time_s = max(
-                reaction_thinking_time_s,
-                float(((response.get("meta") or {}).get("thinking_time_s") or 0.0)),
-            )
-            reaction_type = response.get("type", "none")
-            if seat != pending_discard["targetActor"] and reaction_type == "chi":
-                response = {"type": "none", "actor": seat, "meta": {"skip_reason": "non_adjacent_chi"}}
-                reaction_type = "none"
-            elif reaction_type == "hora":
-                if not self.can_resolve_hora_reaction(snapshot, seat, discard_actor, pending_discard["pai"]):
-                    response = {
-                        "type": "none",
-                        "actor": seat,
-                        "variant": "none",
-                        "label": "Pass",
-                        "meta": {
-                            "skip_reason": "invalid_hora_reaction",
-                            "original": copy.deepcopy(response),
-                        },
-                    }
-                    reaction_type = "none"
-            elif (
-                reaction_type in ("chi", "pon", "daiminkan")
-                and snapshot.get("riichiAccepted", [False, False, False, False])[seat]
-            ):
-                response = {
-                    "type": "none",
-                    "actor": seat,
-                    "variant": "none",
-                    "label": "Pass",
-                    "meta": {
-                        "skip_reason": "riichi_blocked",
-                        "original": copy.deepcopy(response),
-                    },
-                }
-                reaction_type = "none"
-            elif reaction_type in ("chi", "pon", "daiminkan"):
-                resolved_consumed = resolve_reaction_hand_consumed(
-                    snapshot["hands"][seat],
-                    response,
-                    pending_discard["pai"],
-                    normalize_tile_family,
-                )
-                expected_count = get_reaction_expected_hand_count(reaction_type) or 0
-                if len(resolved_consumed) != expected_count:
-                    response = {
-                        "type": "none",
-                        "actor": seat,
-                        "variant": "none",
-                        "label": "Pass",
-                        "meta": {
-                            "skip_reason": "invalid_reaction_consumed",
-                            "original": copy.deepcopy(response),
-                        },
-                    }
-                    reaction_type = "none"
-                else:
-                    response = copy.deepcopy(response)
-                    response["consumed"] = copy.deepcopy(resolved_consumed)
-            reactions.append(
-                {
-                    "seat": seat,
-                    "response": response,
-                    "priority": self.get_reaction_priority(reaction_type),
-                }
-            )
-
-        selected = max(reactions, key=lambda item: (item["priority"], -seats_in_order.index(item["seat"])))
-
-        return {
-            "discard": copy.deepcopy(pending_discard),
-            "reactions": reactions,
-            "selected": copy.deepcopy(selected),
-            "thinkingTimeS": reaction_thinking_time_s,
-        }
+        return self._collect_reactions(snapshot, "pendingDiscard", "discard")
 
 
     def finalize_pending_discard_to_river(self, snapshot):
@@ -584,7 +492,7 @@ class RoundActions:
                     "isOpenHand": result.get("isOpenHand"),
                     "cost": copy.deepcopy(result.get("cost", {})),
                 }
-                snapshot["actionHistory"].append(copy.deepcopy(response))
+                snapshot["actionHistory"].append({**copy.deepcopy(response), "target": target})
                 snapshot["phase"] = "game_end"
                 snapshot["currentActor"] = winner
                 snapshot_state.persist(snapshot)
@@ -613,7 +521,7 @@ class RoundActions:
 
         if action_type == "hora":
             winner = int(response.get("actor", discard["targetActor"]))
-            target = int(response.get("target", discard["targetActor"]))
+            target = int(discard["actor"])
             result = compute_hora_result(snapshot, winner, target, str(discard["pai"]), False)
             snapshot["lastAction"] = {
                 "type": "hora",
@@ -630,7 +538,7 @@ class RoundActions:
                 "isOpenHand": result.get("isOpenHand"),
                 "cost": copy.deepcopy(result.get("cost", {})),
             }
-            snapshot["actionHistory"].append(copy.deepcopy(response))
+            snapshot["actionHistory"].append({**copy.deepcopy(response), "target": target})
             snapshot["phase"] = "game_end"
             snapshot["currentActor"] = response.get("actor", discard["targetActor"])
             snapshot_state.persist(snapshot)

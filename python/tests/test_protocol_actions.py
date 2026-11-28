@@ -110,7 +110,6 @@ class ProtocolActionTests(unittest.TestCase):
                 candidate = get_legal_kan_actions(snapshot, 0)[0]
                 self.assertEqual(candidate["consumed"], ["5m", "5m", called])
                 actions = RoundActions(Mock(), Mock())
-                actions.build_kan_reaction_window = Mock(return_value={})
                 actions.start_kakan_reaction_window(snapshot, {**candidate, "actor": 0})
                 self.assertEqual(snapshot["actionHistory"][-1]["consumed"], candidate["consumed"])
                 actions.finalize_kakan_resolution(snapshot)

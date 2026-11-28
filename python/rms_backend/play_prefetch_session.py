@@ -19,6 +19,7 @@ from .analysis_cache import (
     register_analysis_source,
 )
 from .play_prefetch_runtime import PlayPrefetchRuntime
+from .reaction_decision_history import reaction_window_field, reaction_window_prepared
 from .service_helpers import now_iso
 from .records.analysis_refs import AnalysisReference
 
@@ -74,6 +75,8 @@ class PlayPrefetchSession:
     def is_user_barrier(self, snapshot):
         if snapshot.get("phase") in ("game_end", "round_result", "match_end"):
             return True
+        if reaction_window_field(snapshot) and not reaction_window_prepared(snapshot, self.state["controlledSeat"]):
+            return False
         return bool(self.dependencies.build_legal_actions(snapshot, controlled_seat=self.state["controlledSeat"]))
 
     def owns_opponent(self, actual_node_id):

@@ -93,7 +93,7 @@ def _hand34(tiles: list[str]) -> list[int]:
     return result
 
 
-def _wall_remaining(snapshot: dict[str, Any]) -> int:
+def wall_remaining(snapshot: dict[str, Any]) -> int:
     wall = snapshot.get("wall")
     if isinstance(wall, (list, tuple)):
         return max(0, len(wall) - int(snapshot.get("drawIndex", 0)))
@@ -136,7 +136,7 @@ def build_player_state(snapshot: dict[str, Any], seat: int) -> RuleState:
     hand = _current_hand(snapshot, seat)
     latest = _latest_action(snapshot)
     game = SimpleNamespace(
-        wall_remaining=_wall_remaining(snapshot),
+        wall_remaining=wall_remaining(snapshot),
         is_menzen=[_is_menzen(snapshot, current) for current in range(4)],
         riichi_accepted=list(snapshot.get("riichiAccepted") or [False] * 4),
         last_tsumo_tile=(
@@ -187,7 +187,7 @@ def can_declare_riichi(snapshot: dict[str, Any], seat: int, state: RuleState | N
     seat = int(seat)
     if not _is_own_draw(snapshot, seat) or int(snapshot.get("scores", [0] * 4)[seat]) < 1000:
         return False
-    if (snapshot.get("riichiAccepted") or [False] * 4)[seat] or _wall_remaining(snapshot) < 4:
+    if (snapshot.get("riichiAccepted") or [False] * 4)[seat] or wall_remaining(snapshot) < 4:
         return False
     return _is_menzen(snapshot, seat) and bool(get_valid_riichi_discards(snapshot, seat, state))
 
@@ -228,7 +228,8 @@ def can_declare_tsumo(snapshot: dict[str, Any], seat: int, state: RuleState | No
 
 
 def _reaction_tile(snapshot: dict[str, Any]) -> tuple[str, int | None]:
-    pending = snapshot.get("pendingKan") if snapshot.get("phase") == "kan_reaction_window" else None
+    pending_key = "pendingKan" if snapshot.get("phase") == "kan_reaction_window" else "pendingDiscard"
+    pending = snapshot.get(pending_key)
     if isinstance(pending, dict):
         return str(pending.get("pai") or ""), pending.get("actor")
     reaction = snapshot.get("reactionWindow")
@@ -301,7 +302,7 @@ def can_declare_ron(snapshot: dict[str, Any], seat: int, state: RuleState | None
 
 def get_ankan_candidates(snapshot: dict[str, Any], seat: int, state: RuleState | None = None) -> list[str]:
     seat = int(seat)
-    if not _is_own_draw(snapshot, seat) or _wall_remaining(snapshot) == 0:
+    if not _is_own_draw(snapshot, seat) or wall_remaining(snapshot) == 0:
         return []
     melds = snapshot.get("melds") or [[], [], [], []]
     kans = sum(meld.get("type") in ("daiminkan", "ankan", "kakan") for group in melds for meld in group)
