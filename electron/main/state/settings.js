@@ -47,7 +47,6 @@ const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   tileMotionBlur: true,
   uiScale: 1,
   showTsumogiriInPlay: true,
-  tablePosition: 'center',
   workspaceLayout: DEFAULT_WORKSPACE_LAYOUT,
 })
 const DEFAULT_RECORD_SETTINGS = Object.freeze({ saveRecoveryOnExit: true, analysisCacheMiB: null })
@@ -141,8 +140,9 @@ function normalizeDockPanelSizeFractions(value) {
 }
 
 function normalizeDisplaySettings(display = {}) {
+  const { tablePosition: _retiredTablePosition, ...currentDisplay } = display
   return {
-    ...display,
+    ...currentDisplay,
     tileMotionBlur: display.tileMotionBlur !== false,
     language: ['system', 'zh-CN', 'ja-JP', 'en-US'].includes(display.language)
       ? display.language
@@ -150,9 +150,6 @@ function normalizeDisplaySettings(display = {}) {
     colorScheme: ['default', 'killerducky', 'naga'].includes(display.colorScheme)
       ? display.colorScheme
       : DEFAULT_DISPLAY_SETTINGS.colorScheme,
-    tablePosition: ['left', 'center', 'right'].includes(display.tablePosition)
-      ? display.tablePosition
-      : DEFAULT_DISPLAY_SETTINGS.tablePosition,
     workspaceLayout: normalizeWorkspaceLayout(display.workspaceLayout),
   }
 }

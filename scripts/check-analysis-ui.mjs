@@ -374,6 +374,7 @@ try {
   await checkTableTurnIndicators(page)
   await page.locator('.discard-motion-surface[data-ready="true"]').waitFor({ state: 'attached' })
   await page.getByRole('button', { name: '设置', exact: true }).click()
+  assert.equal(await page.getByText('牌桌位置', { exact: true }).count(), 0)
   const coverageCheckbox = page.getByRole('checkbox', { name: '牌张运动模糊', exact: true })
   assert.equal(await coverageCheckbox.locator('..').evaluate(label => label.previousElementSibling.textContent.trim()), '减少动态效果')
   assert.equal(await coverageCheckbox.locator('..').locator('.settings-checkbox-description').count(), 0)
@@ -403,6 +404,10 @@ try {
   assert.equal(await page.evaluate(() => window.analysisCheck.vm.settings.display.tileMotionBlur), false)
   await page.locator('.discard-motion-surface').waitFor({ state: 'detached' })
   uiChecks: {
+  if (process.env.RMS_UI_DOCK_ONLY) {
+    await checkWorkspaceDock(page)
+    break uiChecks
+  }
   if (process.env.RMS_UI_SETTINGS_ONLY) {
     console.log('Settings layout, motion preference, cache validation and save checks passed.')
     break uiChecks
@@ -3473,6 +3478,7 @@ try {
   }
   assert.deepEqual(errors, [])
   console.log(process.env.RMS_UI_SETTINGS_ONLY ? 'Settings UI checks passed.'
+    : process.env.RMS_UI_DOCK_ONLY ? 'Workspace docking and window-centered table checks passed.'
     : process.env.RMS_UI_TOOLBAR_ONLY ? 'Toolbar window checks passed.'
     : process.env.RMS_UI_DISCARD_ONLY ? 'Discard motion and wheel-progress checks passed.'
     : process.env.RMS_UI_RECORD_IO_ONLY ? 'Record I/O UI checks passed.' : performanceOnly

@@ -39,14 +39,6 @@
             <option value="naga">NAGA</option>
           </select>
         </label>
-        <label>
-          <span>{{ t('settings.tablePosition') }}</span>
-          <select v-model="props.draft.display.tablePosition">
-            <option value="center">{{ t('settings.tablePosition.center') }}</option>
-            <option value="left">{{ t('settings.tablePosition.left') }}</option>
-            <option value="right">{{ t('settings.tablePosition.right') }}</option>
-          </select>
-        </label>
         <label class="settings-checkbox">
           <input v-model="props.draft.display.reduceMotion" type="checkbox" />
           <span class="settings-checkbox-control" aria-hidden="true"></span>

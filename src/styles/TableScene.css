@@ -3,17 +3,9 @@
   flex: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   min-height: 0;
   padding: calc(0.5em * var(--chrome-scale));
-}
-
-.table-stage.table-position-left {
-  justify-content: flex-start;
-}
-
-.table-stage.table-position-right {
-  justify-content: flex-end;
 }
 
 .shell.tile-artwork-pending .grid-main,
@@ -60,7 +52,12 @@
   --grid-center-y: calc(var(--grid-top-row) + var(--grid-river-row) + (var(--grid-center-col) / 2));
   --river-dark-left: calc(var(--grid-center-x) - (var(--river-dark-w) / 2));
   --p0-anchor-left: calc(var(--river-dark-left) - var(--grid-side-col));
-  width: calc((2 * var(--grid-side-col)) + (2 * var(--grid-river-col)) + var(--grid-center-col));
+  --table-width: calc((2 * var(--grid-side-col)) + (2 * var(--grid-river-col)) + var(--grid-center-col));
+  width: var(--table-width);
+  /* Keep the whole table in the padded dock slot while aiming at the window center. */
+  margin-left: clamp(0px,
+    calc(var(--window-center-in-table-stage, 50%) - var(--table-width) / 2),
+    calc(100% - var(--table-width)));
   height: calc(var(--grid-top-row) + (2 * var(--grid-river-row)) + var(--grid-center-col) + var(--grid-bottom-row));
   grid-template-columns: var(--grid-side-col) var(--grid-river-col) var(--grid-center-col) var(--grid-river-col) var(--grid-side-col);
   grid-template-rows: var(--grid-top-row) var(--grid-river-row) var(--grid-center-col) var(--grid-river-row) var(--grid-bottom-row);

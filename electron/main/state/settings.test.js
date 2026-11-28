@@ -7,6 +7,7 @@ const {
   buildPortableDefaultSettings,
   buildSettings,
   loadSettings,
+  migrateSettings,
   normalizeTrainingMode,
   saveSettings,
 } = require('./settings')
@@ -43,7 +44,7 @@ function testPortableDefaultsHaveNoEngines() {
   assert.equal(settings.engines.outputAssignments['action-recommendation'], '')
   assert.equal(settings.audio.volume, 50)
   assert.equal(settings.audio.soundPackId, '')
-  assert.equal(settings.display.tablePosition, 'center')
+  assert.equal('tablePosition' in settings.display, false)
   assert.equal(settings.display.language, 'system')
   assert.deepEqual(settings.display.workspaceLayout, expectedWorkspaceLayout())
   assert.equal('voice' in settings.audio, false)
@@ -96,7 +97,6 @@ function testUserProfilePersists() {
     })
     settings.engines.outputAssignments['action-recommendation'] = 'profile.example'
     settings.engines.loadedProfileIds = ['profile.example']
-    settings.display.tablePosition = 'right'
     settings.display.language = 'ja-JP'
     settings.display.workspaceLayout = {
       layout: createDefaultDockLayout(['console', 'table', 'analysis']),
@@ -119,7 +119,6 @@ function testUserProfilePersists() {
     assert.equal(reloaded.engines.outputAssignments['action-recommendation'], 'profile.example')
     assert.equal(reloaded.engines.profiles[0].name, 'My engine')
     assert.deepEqual(reloaded.engines.loadedProfileIds, ['profile.example'])
-    assert.equal(reloaded.display.tablePosition, 'right')
     assert.equal(reloaded.display.language, 'ja-JP')
     assert.deepEqual(reloaded.display.workspaceLayout, {
       layout: createDefaultDockLayout(['console', 'table', 'analysis']),
@@ -142,14 +141,19 @@ function testUserProfilePersists() {
   }
 }
 
-function testInvalidTablePositionUsesCenter() {
+function testLegacyTablePositionIsRetiredWithoutChangingOtherSettings() {
   const portableDir = fs.mkdtempSync(path.join(os.tmpdir(), 'riichi-studio-display-settings-'))
   const options = { appDir: portableDir, portableDir, resourceDir: portableDir }
   try {
-    fs.writeFileSync(path.join(portableDir, 'config.json'), JSON.stringify({
-      display: { tablePosition: 'diagonal' },
+    const config = path.join(portableDir, 'config.json')
+    fs.writeFileSync(config, JSON.stringify({
+      display: { tablePosition: 'right', uiScale: 1.25, colorScheme: 'naga' },
     }))
-    assert.equal(loadSettings(options).display.tablePosition, 'center')
+    const migrated = migrateSettings(options)
+    assert.equal('tablePosition' in migrated.display, false)
+    assert.equal('tablePosition' in JSON.parse(fs.readFileSync(config, 'utf8')).display, false)
+    assert.equal(loadSettings(options).display.uiScale, 1.25)
+    assert.equal(loadSettings(options).display.colorScheme, 'naga')
   } finally {
     fs.rmSync(portableDir, { recursive: true, force: true })
   }
@@ -243,7 +247,7 @@ testCurrentConfigPathTakesPriorityAndLegacyNameRemainsCompatible()
 testTrainingModesUseCurrentValuesAndMigrateLegacyNames()
 testUserProfilePersists()
 testSoundPackSelectionPersistsOnlyWhileAvailable()
-testInvalidTablePositionUsesCenter()
+testLegacyTablePositionIsRetiredWithoutChangingOtherSettings()
 testNagaColorSchemePersists()
 testInvalidLanguageUsesSystem()
 testInvalidWorkspaceLayoutUsesSafeDefaults()

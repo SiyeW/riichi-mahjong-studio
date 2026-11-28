@@ -182,10 +182,7 @@
         <div
           ref="tableStageEl"
           class="table-stage"
-          :class="[
-            { 'tile-artwork-pending': !tileArtworkReady },
-            `table-position-${tablePosition}`,
-          ]"
+          :class="{ 'tile-artwork-pending': !tileArtworkReady }"
           :aria-busy="!tileArtworkReady"
           @wheel.prevent="onTableWheel"
           @contextmenu.prevent="onTableContextMenu"
@@ -776,7 +773,6 @@ const {
   resetPerceptualSurfaceTuning,
   shantenColors,
   uiScale,
-  tablePosition,
   mistakeThresholdDisplay,
   uiScaleOptions,
   showSettingsPanel,

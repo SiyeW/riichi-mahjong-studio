@@ -39,10 +39,13 @@ export function useTableViewport(options: {
     if (!stage) return false
     const currentZoom = Math.max(0.1, tableZoom.value)
     const style = window.getComputedStyle(stage)
-    const padX = parseFloat(style.paddingLeft || '0') + parseFloat(style.paddingRight || '0')
+    const padLeft = parseFloat(style.paddingLeft || '0')
+    const padX = padLeft + parseFloat(style.paddingRight || '0')
     const padY = parseFloat(style.paddingTop || '0') + parseFloat(style.paddingBottom || '0')
     const availW = Math.max(0, stage.clientWidth - padX)
     const availH = Math.max(0, stage.clientHeight - padY)
+    const contentLeft = stage.getBoundingClientRect().left + padLeft
+    const preferredCenter = document.documentElement.clientWidth / 2 - contentLeft
 
     let nextZoom = currentZoom
 
@@ -51,12 +54,8 @@ export function useTableViewport(options: {
     }
 
     if (availW > 0 && availH > 0) {
-      const padLeft = parseFloat(style.paddingLeft || '0')
-      const padRight = parseFloat(style.paddingRight || '0')
-      const padTop = parseFloat(style.paddingTop || '0')
-      const padBottom = parseFloat(style.paddingBottom || '0')
-      const contentScrollW = Math.max(0, stage.scrollWidth - padLeft - padRight)
-      const contentScrollH = Math.max(0, stage.scrollHeight - padTop - padBottom)
+      const contentScrollW = Math.max(0, stage.scrollWidth - padX)
+      const contentScrollH = Math.max(0, stage.scrollHeight - padY)
       const overflowScale = Math.min(
         contentScrollW > 0 ? availW / contentScrollW : 1,
         contentScrollH > 0 ? availH / contentScrollH : 1,
@@ -64,6 +63,11 @@ export function useTableViewport(options: {
       if (Number.isFinite(overflowScale) && overflowScale > 0 && overflowScale < 1) {
         nextZoom *= overflowScale
       }
+    }
+
+    const windowCenter = `${preferredCenter}px`
+    if (stage.style.getPropertyValue('--window-center-in-table-stage') !== windowCenter) {
+      stage.style.setProperty('--window-center-in-table-stage', windowCenter)
     }
 
     if (Math.abs(nextZoom - tableZoom.value) > 0.0001) {
@@ -74,6 +78,14 @@ export function useTableViewport(options: {
   }
 
   const handleWindowResize = () => scheduleTableZoomRecalc()
+
+  watch(tableStageEl, (stage, _previous, onCleanup) => {
+    if (!stage) return
+    scheduleTableZoomRecalc()
+    const observer = new ResizeObserver(handleWindowResize)
+    observer.observe(stage)
+    onCleanup(() => observer.disconnect())
+  }, { flush: 'post' })
 
   watch(uiScale, async () => {
     await nextTick()

@@ -17,7 +17,6 @@ import {
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
 type ColorSchemeId = StudioSettings['display']['colorScheme']
-type TablePosition = StudioSettings['display']['tablePosition']
 
 export function useSettingsSession(t: Translate) {
   const DEFAULT_SHANTEN_COLORS = [
@@ -58,10 +57,6 @@ export function useSettingsSession(t: Translate) {
     return value === 'killerducky' || value === 'naga' ? value : 'default'
   }
 
-  function normalizeTablePosition(value: unknown): TablePosition {
-    return value === 'left' || value === 'right' ? value : 'center'
-  }
-
   const settings = reactive<StudioSettings>({
     configPath: '',
     runtime: {
@@ -96,7 +91,6 @@ export function useSettingsSession(t: Translate) {
       tileMotionBlur: true,
       uiScale: 1,
       showTsumogiriInPlay: true,
-      tablePosition: 'center',
       workspaceLayout: normalizeWorkspaceLayout(null),
     },
     records: {
@@ -188,7 +182,6 @@ export function useSettingsSession(t: Translate) {
   }
 
   const uiScale = computed(() => normalizeUiScale(settings.display.uiScale))
-  const tablePosition = computed(() => normalizeTablePosition(settings.display.tablePosition))
 
   watchEffect(() => {
     document.documentElement.classList.toggle('reduce-motion', reduceMotionEnabled.value)
@@ -242,7 +235,6 @@ export function useSettingsSession(t: Translate) {
       uiScale: normalizeUiScale(nextSettings.display?.uiScale),
       showTsumogiriInPlay: nextSettings.display?.showTsumogiriInPlay !== false,
       tileMotionBlur: nextSettings.display?.tileMotionBlur !== false,
-      tablePosition: normalizeTablePosition(nextSettings.display?.tablePosition),
       workspaceLayout: normalizeWorkspaceLayout(nextSettings.display?.workspaceLayout),
     })
     Object.assign(settings.records, nextSettings.records || {})
@@ -273,7 +265,6 @@ export function useSettingsSession(t: Translate) {
     settingsDraft.display.language = normalizeLanguagePreference(settingsDraft.display.language)
     settingsDraft.display.colorScheme = normalizeColorScheme(settingsDraft.display.colorScheme)
     settingsDraft.display.uiScale = normalizeUiScale(settingsDraft.display.uiScale)
-    settingsDraft.display.tablePosition = normalizeTablePosition(settingsDraft.display.tablePosition)
     settingsDraft.display.workspaceLayout = normalizeWorkspaceLayout(settingsDraft.display.workspaceLayout)
     settingsDraft.training.mistakeThreshold = Math.max(
       0,
@@ -381,7 +372,6 @@ export function useSettingsSession(t: Translate) {
     resetPerceptualSurfaceTuning,
     shantenColors,
     uiScale,
-    tablePosition,
     mistakeThresholdDisplay,
     uiScaleOptions,
     showSettingsPanel,
