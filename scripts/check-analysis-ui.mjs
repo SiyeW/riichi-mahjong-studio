@@ -7,6 +7,7 @@ import { createServer } from 'vite'
 import { _electron as electron, chromium } from 'playwright'
 import { checkWorkspaceDock } from './check-workspace-dock.mjs'
 import { checkBranchTreeComparisons } from './check-branch-tree-comparisons.mjs'
+import { checkAddedKanDisplay } from './check-added-kan-display.mjs'
 import { checkReplayWorkflow } from './check-replay-workflow.mjs'
 import { checkRendererRecovery } from './check-renderer-recovery.mjs'
 import { checkDiscardMotion } from './check-discard-motion.mjs'
@@ -437,6 +438,7 @@ try {
     break uiChecks
   }
   if (!performanceOnly) {
+  await checkAddedKanDisplay(page)
   await checkBranchTreeComparisons(page)
   console.log(`Perceptual surface batch: ${JSON.stringify(await page.evaluate(async () => (await import('/scripts/fixtures/perceptual-batch.js')).checkPerceptualBatch()))}`)
   await checkAnalysisPresentationLifecycle(page)

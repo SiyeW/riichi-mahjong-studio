@@ -31,7 +31,7 @@ export interface MeldDisplayTile {
   tile: string
   isBack: boolean
   tileClass: string
-  isKakan?: boolean
+  stackedTile?: string
 }
 
 export interface RiverDisplaySlot {
@@ -111,12 +111,12 @@ export function useTablePresentation(options: {
       const targetPai = String(pendingKan.pai || '')
       let upgraded = false
       return seatMelds.map((meld) => {
-        if (!upgraded && meld?.type === 'pon' && String(meld.pai || '') === targetPai) {
+        if (!upgraded && meld?.type === 'pon' && normalizeTileFamily(meld.pai) === normalizeTileFamily(targetPai)) {
           upgraded = true
           return {
             ...meld,
             type: 'kakan',
-            pai: targetPai,
+            kakan: targetPai,
           }
         }
         return meld
@@ -291,7 +291,8 @@ export function useTablePresentation(options: {
     const consumed: string[] = Array.isArray(meld.consumed) ? meld.consumed.map((tile) => String(tile)) : []
     const pai = typeof meld.pai === 'string' ? meld.pai : ''
     const type = typeof meld.type === 'string' ? meld.type : ''
-    const fromSeat: number | undefined = meld.from !== undefined ? Number(meld.from) : undefined
+    const sourceSeat = meld.from ?? meld.target
+    const fromSeat = sourceSeat === undefined ? undefined : Number(sourceSeat)
 
     if (type === 'ankan') {
       return consumed.map((tile, i) => {
@@ -302,23 +303,6 @@ export function useTablePresentation(options: {
         }
         return { tile: displayTile, isBack: isOuter, tileClass: '' }
       })
-    }
-    if (type === 'kakan') {
-      const fromPon = fromSeat !== undefined ? (fromSeat - actor + 4) % 4 : -1
-      let rotateIndex: number
-      if (fromPon === 3) {
-        rotateIndex = 0
-      } else if (fromPon === 2) {
-        rotateIndex = 1
-      } else {
-        rotateIndex = 2
-      }
-      return [pai, pai, pai].map((tile, i) => ({
-        tile,
-        isBack: false,
-        tileClass: i === rotateIndex ? 'rotate' : '',
-        isKakan: i === rotateIndex,
-      }))
     }
     if (type === 'daiminkan') {
       const fromKan = fromSeat !== undefined ? (fromSeat - actor + 4) % 4 : -1
@@ -356,24 +340,37 @@ export function useTablePresentation(options: {
       }
       return ordered.map((tile, i) => ({ tile, isBack: false, tileClass: i === rotateIndex ? 'rotate' : '' }))
     }
-    if (type === 'pon') {
-      const fromPon = fromSeat !== undefined ? (fromSeat - actor + 4) % 4 : -1
-      let ordered: string[]
-      let rotateIndex: number
-      if (fromPon === 3) {
-        ordered = [pai, consumed[0], consumed[1]]
-        rotateIndex = 0
-      } else if (fromPon === 2) {
-        ordered = [consumed[0], pai, consumed[1]]
-        rotateIndex = 1
-      } else {
-        ordered = [consumed[0], consumed[1], pai]
-        rotateIndex = 2
+    if (type === 'pon' || type === 'kakan') {
+      let calledTile = pai
+      let stackedTile: string | undefined
+      if (type === 'kakan') {
+        if (typeof meld.kakan === 'string' && meld.kakan) {
+          stackedTile = meld.kakan
+        } else {
+          // Imported snapshots may store the kakan event's pai (the added
+          // tile) in the meld. Recover the original called tile from its pon.
+          stackedTile = pai
+          const pon = gameView.table?.actionHistory?.find(action =>
+            action.type === 'pon' && Number(action.actor) === actor
+            && normalizeTileFamily(action.pai) === normalizeTileFamily(pai))
+          calledTile = typeof pon?.pai === 'string' ? pon.pai : consumed.at(-1) || pai
+        }
+        if (consumed.length === 3) {
+          // Settled kans include the called tile in consumed; a pending pon
+          // still holds just the two tiles supplied from the player's hand.
+          const calledIndex = consumed.lastIndexOf(calledTile)
+          consumed.splice(calledIndex < 0 ? 2 : calledIndex, 1)
+        }
       }
+      const fromPon = fromSeat !== undefined ? (fromSeat - actor + 4) % 4 : -1
+      const rotateIndex = fromPon === 3 ? 0 : fromPon === 2 ? 1 : 2
+      const ordered = [consumed[0], consumed[1]]
+      ordered.splice(rotateIndex, 0, calledTile)
       return ordered.filter(Boolean).map((tile, i) => ({
         tile,
         isBack: false,
         tileClass: i === rotateIndex ? 'rotate' : '',
+        stackedTile: i === rotateIndex ? stackedTile : undefined,
       }))
     }
     const tiles = [...consumed, pai].filter(Boolean)

@@ -570,14 +570,16 @@
   transform: rotate(90deg) translate(calc(-1 * var(--tile-w)), 0px);
 }
 
-.pov-p0 > div > .kakan-stack,
-.pov-p0 > .meld-group > div > .kakan-stack {
+.kakan-stack {
   position: absolute;
   left: 0;
   top: 0;
-  transform-origin: bottom left;
-  transform: rotate(90deg) translate(calc(-2* var(--tile-w)), 0);
   z-index: 2;
+}
+
+.pov-p0 > div > .kakan-stack,
+.pov-p0 > .meld-group > div > .kakan-stack {
+  translate: 0 calc(-1 * var(--tile-w));
 }
 
 .pov-p0 > div:has(.rotate) {
@@ -606,11 +608,9 @@
 }
 
 .pov-p1 > div > .kakan-stack {
-  position: absolute;
+  left: auto;
   right: 0;
-  top: 0;
-  transform: translate(calc(-1 * var(--tile-w)), 0);
-  z-index: 2;
+  translate: calc(-1 * var(--tile-w)) 0;
 }
 
 .pov-p1 > div:has(.rotate) {
@@ -628,12 +628,7 @@
 }
 
 .pov-p2 > div > .kakan-stack {
-  position: absolute;
-  left: 0;
-  top: 0;
-  transform-origin: top left;
-  transform: rotate(-90deg) translate(calc(-1 * var(--tile-w)), 0);
-  z-index: 2;
+  translate: 0 var(--tile-w);
 }
 
 .pov-p2 > div:has(.rotate) {
@@ -658,11 +653,7 @@
 }
 
 .pov-p3 > div > .kakan-stack {
-  position: absolute;
-  left: 0;
-  top: 0;
-  transform: rotate(180deg) translate(0, calc(-1* var(--tile-h)));
-  z-index: 2;
+  translate: var(--tile-w) 0;
 }
 
 .pov-p3 > div:has(.rotate) {

@@ -81,20 +81,20 @@
             :alt="tileFaceLabel(item.tile)"
             v-ui-tooltip="historicalJumpTitle(
               meldNodeId(seat.view.seat, seat.view.melds.length - 1 - reversedIndex),
-              item.isKakan ? t('history.ponTile') : t('history.meld'),
+              item.stackedTile ? t('history.ponTile') : t('history.meld'),
             )"
             @dblclick.stop="jumpToHistoricalNode(meldNodeId(seat.view.seat, seat.view.melds.length - 1 - reversedIndex))"
           />
           <img
-            v-if="item.isKakan"
+            v-if="item.stackedTile"
             :class="[
               'tileImg',
               item.tileClass,
               'kakan-stack',
               { 'history-jump-target': canJumpToHistoricalNode(meldNodeId(seat.view.seat, seat.view.melds.length - 1 - reversedIndex, 'kakan')) },
             ]"
-            :src="item.isBack ? tileImageSrc('?') : tileImageSrc(item.tile)"
-            :alt="tileFaceLabel(item.tile)"
+            :src="tileImageSrc(item.stackedTile)"
+            :alt="tileFaceLabel(item.stackedTile)"
             v-ui-tooltip="historicalJumpTitle(
               meldNodeId(seat.view.seat, seat.view.melds.length - 1 - reversedIndex, 'kakan'),
               t('history.kakanTile'),
