@@ -51,6 +51,7 @@ class ResultVersion:
     source_span: tuple | None = None
     acceptance: dict | None = None
     encoding: bool = False
+    export_only: bool = False
     previous_span: tuple | None = None
     needs_source_input: bool = False
 
@@ -241,7 +242,7 @@ class RecordResultStore:
             with self._lock:
                 if version.pending is not future:
                     return
-                version.pending, version.encoding = None, False
+                version.pending, version.encoding, version.export_only = None, False, False
                 reservation, version.reservation = version.reservation, None
                 self._settled.notify_all()
             if reservation is not None:
@@ -252,7 +253,7 @@ class RecordResultStore:
             if version.pending is future:
                 if error is not None:
                     version.error = AnalysisReadError(str(error))
-                version.pending, version.encoding = None, False
+                version.pending, version.encoding, version.export_only = None, False, False
                 self._settled.notify_all()
 
     def _encode(self, version, lane):
@@ -260,8 +261,9 @@ class RecordResultStore:
         # synchronous foreground codec or silently drop accepted user content.
         packet = result_packet(version.raw) if version.raw is not None else version.read()
         reply = lane.codec(self.identity, self.schemas, 'encode', packet=packet,
-                           kind=version.kind, seat=version.seat, compactOpponent=version.compact_opponent)
-        data, canonical = reply['data'], reply['canonical']
+                           kind=version.kind, seat=version.seat, compactOpponent=version.compact_opponent,
+                           exportOnly=version.export_only)
+        data = reply['data']
         with self._lock:
             self.schemas.extend(reply['schemas'])
             if version.source_codec != POLICY:
@@ -276,12 +278,22 @@ class RecordResultStore:
             version.read = lambda data=data: data
             version.raw = None
             version.error = None
-        self.cache.put(version.identity, canonical, reply['residentBytes'], reloadable=True)
         # Never wait for SQLite fsync on the codec lane. Demanded decodes remain
         # available even when durable writes are slow/failed. The reservation
         # remains held until the storage writer owns the accepted bytes.
         self._persist(version)
-        return canonical
+        if 'canonical' not in reply:
+            with self._lock:
+                if version.export_only:
+                    # Publish the backing and retire the job atomically with
+                    # respect to a browser joining this exact conversion.
+                    version.pending, version.encoding, version.export_only = None, False, False
+                    self._settled.notify_all()
+                    return None
+            # A read joined while the worker was preparing a compact reply.
+            reply = lane.codec(self.identity, self.schemas, 'read', data=data, fields=version.fields)
+        self.cache.put(version.identity, reply['canonical'], reply['residentBytes'], reloadable=True)
+        return reply['canonical']
 
     def _persist(self, version):
         data = version.encoded
@@ -415,12 +427,14 @@ class RecordResultStore:
                     'slot': version.slot, 'epoch': version.epoch, 'error': version.error,
                     'loading': version.pending is not None}
 
-    def request(self, identity, *, group=None, prefetch=False, retry=False):
+    def request(self, identity, *, group=None, prefetch=False, retry=False, export_only=False):
         with self._lock:
             version = self._versions[identity]
             if version.error is not None and not retry:
                 raise version.error.for_raise() from version.error
             if version.pending is not None:
+                if not export_only:
+                    version.export_only = False
                 if retry and version.pending.done():
                     version.pending = None
                 else:
@@ -442,6 +456,7 @@ class RecordResultStore:
                     (self.identity, identity), work, group=group, prefetch=prefetch)
             elif version.reservation is not None:
                 version.encoding = True
+                version.export_only = export_only
                 if version.revision:
                     try:
                         self.writer.submit('accept_result', version.revision, **version.acceptance)
@@ -457,6 +472,7 @@ class RecordResultStore:
                     return None
                 version.reservation = reservation
                 version.encoding = True
+                version.export_only = export_only
                 if version.pins:
                     version.pending = self.scheduler.submit_required(reservation, lambda lane: self._encode(version, lane))
                 else:
@@ -551,7 +567,7 @@ class RecordResultStore:
             with self._lock:
                 pending, portable, error, encoding = version.pending, version.portable, version.error, version.encoding
             if error is not None:
-                raise error
+                raise error.for_raise() from error
             if portable is not None and not encoding:
                 return portable  # A display decode has no bearing on reusable save bytes.
             if pending is not None:
@@ -564,7 +580,7 @@ class RecordResultStore:
                 continue
             if portable is not None:
                 return portable
-            pending = self.request(version.identity)
+            pending = self.request(version.identity, export_only=True)
             if pending is None:
                 # Save waits off-lock for legacy capacity, never a busy loop or
                 # gameplay-thread wait. Inference reservations still own their
@@ -574,6 +590,7 @@ class RecordResultStore:
                     if version.pending is None and version.portable is None:
                         version.reservation = reservation
                         version.encoding = True
+                        version.export_only = True
                         version.pending = self.scheduler.submit_required(
                             reservation, lambda lane: self._encode(version, lane))
                         self._observe_failure(version)

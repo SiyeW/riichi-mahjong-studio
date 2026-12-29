@@ -93,7 +93,7 @@ def _hand34(tiles: list[str]) -> list[int]:
     return result
 
 
-def _wall_remaining(snapshot: dict[str, Any]) -> int:
+def wall_remaining(snapshot: dict[str, Any]) -> int:
     wall = snapshot.get("wall")
     if isinstance(wall, (list, tuple)):
         return max(0, len(wall) - int(snapshot.get("drawIndex", 0)))
@@ -136,7 +136,7 @@ def build_player_state(snapshot: dict[str, Any], seat: int) -> RuleState:
     hand = _current_hand(snapshot, seat)
     latest = _latest_action(snapshot)
     game = SimpleNamespace(
-        wall_remaining=_wall_remaining(snapshot),
+        wall_remaining=wall_remaining(snapshot),
         is_menzen=[_is_menzen(snapshot, current) for current in range(4)],
         riichi_accepted=list(snapshot.get("riichiAccepted") or [False] * 4),
         last_tsumo_tile=(
@@ -173,8 +173,9 @@ def get_valid_riichi_discards(
     if len(hand) % 3 != 2:
         return []
     result: list[str] = []
+    families = {_family(value) for value in hand}
     for tile in TILE_INDEX_TO_FAMILY:
-        if tile not in {_family(value) for value in hand}:
+        if tile not in families:
             continue
         candidate = list(hand)
         _remove_tile(candidate, tile)
@@ -187,7 +188,7 @@ def can_declare_riichi(snapshot: dict[str, Any], seat: int, state: RuleState | N
     seat = int(seat)
     if not _is_own_draw(snapshot, seat) or int(snapshot.get("scores", [0] * 4)[seat]) < 1000:
         return False
-    if (snapshot.get("riichiAccepted") or [False] * 4)[seat] or _wall_remaining(snapshot) < 4:
+    if (snapshot.get("riichiAccepted") or [False] * 4)[seat] or wall_remaining(snapshot) < 4:
         return False
     return _is_menzen(snapshot, seat) and bool(get_valid_riichi_discards(snapshot, seat, state))
 
@@ -228,7 +229,8 @@ def can_declare_tsumo(snapshot: dict[str, Any], seat: int, state: RuleState | No
 
 
 def _reaction_tile(snapshot: dict[str, Any]) -> tuple[str, int | None]:
-    pending = snapshot.get("pendingKan") if snapshot.get("phase") == "kan_reaction_window" else None
+    pending_key = "pendingKan" if snapshot.get("phase") == "kan_reaction_window" else "pendingDiscard"
+    pending = snapshot.get(pending_key)
     if isinstance(pending, dict):
         return str(pending.get("pai") or ""), pending.get("actor")
     reaction = snapshot.get("reactionWindow")
@@ -299,13 +301,18 @@ def can_declare_ron(snapshot: dict[str, Any], seat: int, state: RuleState | None
         return False
 
 
-def get_ankan_candidates(snapshot: dict[str, Any], seat: int, state: RuleState | None = None) -> list[str]:
-    seat = int(seat)
-    if not _is_own_draw(snapshot, seat) or _wall_remaining(snapshot) == 0:
-        return []
+def has_kan_capacity(snapshot: dict[str, Any]) -> bool:
+    """All kan types require a live wall tile and one of the four kan slots."""
+    if wall_remaining(snapshot) == 0:
+        return False
     melds = snapshot.get("melds") or [[], [], [], []]
     kans = sum(meld.get("type") in ("daiminkan", "ankan", "kakan") for group in melds for meld in group)
-    if kans >= 4:
+    return kans < 4
+
+
+def get_ankan_candidates(snapshot: dict[str, Any], seat: int, state: RuleState | None = None) -> list[str]:
+    seat = int(seat)
+    if not _is_own_draw(snapshot, seat) or not has_kan_capacity(snapshot):
         return []
     hand = list(_coerce_state(snapshot, seat, state).hand)
     counts = _hand34(hand)

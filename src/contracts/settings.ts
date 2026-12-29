@@ -66,7 +66,6 @@ export interface StudioSettings {
     tileMotionBlur: boolean
     uiScale: number
     showTsumogiriInPlay: boolean
-    tablePosition: 'left' | 'center' | 'right'
     workspaceLayout: WorkspaceLayoutSettings
   }
   records: {

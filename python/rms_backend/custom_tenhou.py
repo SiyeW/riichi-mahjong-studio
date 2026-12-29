@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Tuple
 from urllib.parse import unquote, urlsplit
 
 from .mortal_report_import import build_mortal_report_game
+from .service_helpers import get_pon_tiles
 
 
 _WINDS = ("东", "南", "西", "北")
@@ -564,11 +565,9 @@ def _meld_to_tenhou(action: Dict[str, Any]) -> str:
     if action_type == "ankan" and len(consumed) == 4:
         own = sorted(consumed)
         return f"{own[0]:02d}{own[1]:02d}{own[2]:02d}a{own[3]:02d}"
-    if action_type == "kakan" and called is not None and len(consumed) >= 3:
-        own_all = [_tile_to_tenhou(tile) for tile in action.get("consumed") or []]
-        family = _tile_family(str(action.get("pai") or ""))
-        called_original = next((tile for tile in own_all if _tile_family(_tile_from_tenhou(tile, "导出")) == family), own_all[-1])
-        own = sorted(own_all[:2])
+    if action_type == "kakan" and called is not None and len(consumed) == 3:
+        own = sorted(consumed[:2])
+        called_original = consumed[2]
         added = called
         return {
             1: f"{own[0]:02d}{own[1]:02d}k{added:02d}{called_original:02d}",
@@ -641,32 +640,33 @@ def _export_round(group: List[Dict[str, Any]]) -> List[Any]:
         elif action_type in ("chi", "pon"):
             incoming[actor].append(_meld_to_tenhou(action))
             if action_type == "pon":
-                exported_pons[actor][_tile_family(str(action.get("pai") or ""))] = copy.deepcopy(action)
+                exported_pons[actor][_tile_family(str(action.get("pai") or ""))] = action
         elif action_type == "daiminkan":
             incoming[actor].append(_meld_to_tenhou(action))
             outgoing[actor].append(0)
         elif action_type in ("ankan", "kakan"):
             export_action = action
-            if action_type == "kakan" and (
-                not action.get("consumed")
-                or (action.get("target") is None and action.get("from") is None)
-            ):
+            if action_type == "kakan":
+                # Only the original pon identifies the called tile and its source.
                 pon = exported_pons[actor].get(_tile_family(str(action.get("pai") or "")))
                 if pon is None:
                     raise ValueError(f"无法导出没有对应碰的加杠：{action.get('pai') or '未知牌'}")
                 export_action = {
                     **action,
                     "target": pon.get("target", pon.get("from")),
-                    "consumed": list(action.get("consumed") or []) or list(pon.get("consumed") or []) + [pon.get("pai")],
+                    "consumed": get_pon_tiles(pon),
                 }
             outgoing[actor].append(_meld_to_tenhou(export_action))
         elif action_type == "dora":
-            marker = action.get("dora_marker") or action.get("doraMarker")
+            marker = action.get("dora_marker") or action.get("doraMarker") or action.get("pai")
             if marker:
-                code = _tile_to_tenhou(marker)
-                if code not in dora:
-                    dora.append(code)
+                dora.append(_tile_to_tenhou(marker))
         elif action_type == "hora":
+            # A rinshan win may reveal indicators inside settlement, without
+            # creating an intervening dora node.
+            indicators = (node.get("snapshot") or {}).get("doraIndicators") or []
+            if len(indicators) > len(dora):
+                dora = [_tile_to_tenhou(tile) for tile in indicators]
             markers = action.get("ura_markers") or action.get("uraMarkers") or []
             if markers:
                 ura = [_tile_to_tenhou(tile) for tile in markers]

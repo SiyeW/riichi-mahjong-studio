@@ -72,6 +72,7 @@ async function ready(page, label) {
 }
 try {
   server = await createServer({ root, cacheDir: path.join(directory, 'vite-cache'),
+    optimizeDeps: { noDiscovery: true, include: ['vue'] },
     server: { host: '127.0.0.1', port: 0, strictPort: false } })
   await server.listen()
   let page = await launch()

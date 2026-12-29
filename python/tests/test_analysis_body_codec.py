@@ -28,8 +28,10 @@ def result_for(output, prediction):
 class AnalysisBodyCodecTests(unittest.TestCase):
     def roundtrip(self, original, **kwargs):
         codec = AnalysisBodyCodec()
-        data = codec.encode(original, **kwargs)
-        return AnalysisBodyCodec(copy.deepcopy(codec.schemas)).decode(data), data, codec
+        data, canonical = codec.encode_with_value(original, **kwargs)
+        decoded = AnalysisBodyCodec(copy.deepcopy(codec.schemas)).decode(data)
+        self.assertEqual(canonical, decoded)
+        return decoded, data, codec
 
     def test_decision_and_unknown_semantics_stay_lossless(self):
         original = {'outputs': {'new-output': {

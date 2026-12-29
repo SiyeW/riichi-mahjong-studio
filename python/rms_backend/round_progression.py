@@ -13,7 +13,6 @@ from .service_helpers import get_abortive_reason_label
 from .settlement import (
     compute_abortive_ryukyoku,
     compute_exhaustive_ryukyoku,
-    count_yaochu_kinds,
 )
 
 
@@ -251,17 +250,7 @@ class RoundProgression:
         player_state: Any = None,
     ) -> bool:
         snapshot_state.sync(snapshot)
-        if snapshot.get("phase") != "discard":
-            return False
-        if snapshot.get("currentActor") != actor:
-            return False
-        if snapshot["rivers"][actor]:
-            return False
-        if any(snapshot["melds"][seat] for seat in range(4)):
-            return False
-        if not can_declare_ryukyoku(snapshot, actor, state=player_state):
-            return False
-        return count_yaochu_kinds(snapshot["hands"][actor]) >= 9
+        return snapshot.get("phase") == "discard" and can_declare_ryukyoku(snapshot, actor, state=player_state)
 
     @staticmethod
     def detect_suufon_renda(snapshot: dict[str, Any]) -> bool:
@@ -352,7 +341,7 @@ class RoundProgression:
         return self.accept_riichi_for_seat(snapshot, seat, clear_pending=True)
 
     @staticmethod
-    def mark_abortive_ryukyoku(snapshot: dict[str, Any], reason: str) -> None:
+    def mark_abortive_ryukyoku(snapshot: dict[str, Any], reason: str, *, actor: int | None = None) -> None:
         snapshot_state.sync(snapshot)
         result = compute_abortive_ryukyoku(snapshot, reason)
         snapshot["pendingDiscard"] = None
@@ -360,7 +349,7 @@ class RoundProgression:
         snapshot["phase"] = "game_end"
         snapshot["lastAction"] = {
             "type": "ryukyoku",
-            "actor": snapshot.get("dealer", 0),
+            "actor": snapshot.get("dealer", 0) if actor is None else actor,
             "reason": result["reason"],
             "reasonLabel": result["reasonLabel"],
             "deltas": copy.deepcopy(result["deltas"]),

@@ -1,6 +1,6 @@
 {
   "name": "riichi-mahjong-studio",
-  "version": "1.0.0-dev.2",
+  "version": "1.0.0-dev.3",
   "private": true,
   "author": "SiyeWu",
   "description": "Desktop application for reviewing riichi mahjong game records and practicing against engines.",
@@ -17,7 +17,8 @@
     "build:backend:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./packaging/windows/build-backend.ps1",
     "collect:licenses": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/collect-third-party-licenses.ps1",
     "check:release-inputs": "node scripts/check-release-inputs.mjs",
-    "package:win": "npm run check:release-inputs && npm run build:backend:win && npm run build && npm run collect:licenses && electron-builder --win dir",
+    "build:example:win": ".\\.conda-backend\\python.exe packaging/windows/build-example.py && node scripts/check-release-inputs.mjs --staged",
+    "package:win": "npm run build:example:win && npm run build:backend:win && npm run build && npm run collect:licenses && electron-builder --win dir",
     "package:release:win": "npm run package:win && powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/prepare-release.ps1",
     "type-check": "vue-tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
     "test": "npm run test:node && npm run test:python",
@@ -70,7 +71,7 @@
     },
     "extraFiles": [
       {
-        "from": "examples/example-record.mjstudio",
+        "from": "release/example-record.mjstudio",
         "to": "records/example-record.mjstudio"
       }
     ],

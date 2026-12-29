@@ -1,4 +1,5 @@
 import type { TableState } from './contracts/game.ts'
+import { meldTiles } from './tiles/meldTiles.ts'
 import type { NumericPrediction } from './numericPrediction.ts'
 import { ANALYSIS_TILE_ROWS, RED_FIVE_TILES, isRedFiveTile, tile34Index } from './analysisTiles.ts'
 
@@ -67,27 +68,16 @@ export function randomCountDistribution(
   }
 }
 
-function visibleMeldTiles(meld: Record<string, unknown>): string[] {
-  const type = typeof meld.type === 'string' ? meld.type : ''
-  const consumed = Array.isArray(meld.consumed)
-    ? meld.consumed.filter((tile): tile is string => typeof tile === 'string')
-    : []
-  const calledOrAddedTile = typeof meld.pai === 'string' ? meld.pai : ''
-
-  // Called tiles remain in the discarder river in Studio snapshots. Only the
-  // tiles supplied from the caller's hand are additional public information.
-  if (type === 'kakan') {
-    return [...consumed.slice(0, 2), ...(calledOrAddedTile ? [calledOrAddedTile] : [])]
-  }
-  return consumed
-}
-
 function knownTiles(table: TableState, controlledSeat: number): string[] {
   const pendingDiscard = table.pendingRiichiDiscard || table.pendingDiscard
   return [
     ...(table.hands[controlledSeat] || []),
     ...table.rivers.flat(),
-    ...table.melds.flatMap((melds) => melds.flatMap(visibleMeldTiles)),
+    ...table.melds.flatMap((melds, actor) => melds.flatMap(meld => {
+      const { held, added } = meldTiles(meld, actor, table.actionHistory)
+      return added ? [...held, added] : held
+    })),
+    ...(table.pendingKan?.source === 'kakan' ? [table.pendingKan.pai] : []),
     ...table.doraIndicators,
     ...(pendingDiscard?.pai ? [pendingDiscard.pai] : []),
   ]

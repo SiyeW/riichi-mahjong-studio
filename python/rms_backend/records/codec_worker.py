@@ -100,14 +100,15 @@ class CodecJobs:
             if payload.get('compactOpponent'):
                 from ..analysis_cache import compact_opponent_analysis
                 result = compact_opponent_analysis(result)
-            raw = self.codec.encode(result, kind=payload.get('kind', 'opponent'),
-                                    seat=payload.get('seat'))
-            canonical = self.codec.decode(raw)
-            return {'data': gzip.compress(raw, compresslevel=3, mtime=0),
-                    'schemas': self.codec.schemas[count:], 'canonical': canonical,
-                    'residentBytes': resident_size(canonical),
-                    'fields': {key: [False, None] if isinstance(value, (dict, list)) else [True, value]
-                               for key, value in canonical.items()}}
+            raw, canonical = self.codec.encode_with_value(
+                result, kind=payload.get('kind', 'opponent'), seat=payload.get('seat'))
+            reply = {'data': gzip.compress(raw, compresslevel=3, mtime=0),
+                     'schemas': self.codec.schemas[count:],
+                     'fields': {key: [False, None] if isinstance(value, (dict, list)) else [True, value]
+                                for key, value in canonical.items()}}
+            if not payload.get('exportOnly'):
+                reply.update(canonical=canonical, residentBytes=resident_size(canonical))
+            return reply
         if operation == 'decode':
             return self.codec.decode(inflate(payload['data'], RESULT_LIMIT))
         if operation == 'read':

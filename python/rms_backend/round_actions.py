@@ -9,9 +9,12 @@ from typing import Any, Callable
 from . import legal_actions
 from . import snapshot_state
 from .hora_calculation import compute_hora_result
+from .reaction_decision_history import get_active_reaction_window, reaction_window_field, reaction_window_prepared
+from .rule_kernel import can_declare_riichi, can_declare_ron, can_declare_tsumo, get_valid_riichi_discards
 from .service_helpers import (
-    get_reaction_expected_hand_count,
-    get_reaction_hand_consumed,
+    actor_just_drew,
+    get_abortive_reason_label,
+    get_forbidden_discard_families_after_self_furo,
     get_pon_tiles,
     normalize_tile_family,
     resolve_reaction_hand_consumed,
@@ -32,11 +35,6 @@ class RoundActions:
     def __init__(self, round_progression: Any, dependencies: RoundActionDependencies) -> None:
         self.round_progression = round_progression
         self.dependencies = dependencies
-
-    def draw_one(self, snapshot, seat):
-        snapshot_state.sync(snapshot)
-        return self.draw_tile(snapshot, seat, source="wall")
-
 
     def draw_tile(self, snapshot, seat, source="wall"):
         snapshot_state.sync(snapshot)
@@ -74,159 +72,158 @@ class RoundActions:
         return tile
 
 
-    def has_pending_riichi(self, snapshot, actor):
-        return snapshot.get("pendingRiichiSeat") == actor and not snapshot["riichiAccepted"][actor]
-
-
-    def stage_riichi_discard(self, snapshot, actor, tile, tsumogiri):
-        next_actor = (actor + 1) % 4
-        snapshot["pendingRiichiDiscard"] = {
-            "actor": actor,
-            "pai": tile,
-            "tsumogiri": tsumogiri,
-            "targetActor": next_actor,
-            "riichi": True,
-        }
+    @staticmethod
+    def _settle_win(snapshot, winner, target, tile):
+        tsumo = winner == target
+        result = compute_hora_result(snapshot, winner, target, tile, tsumo)
+        event = dict(type="hora", actor=winner, target=target, pai=tile)
+        details = {key: result[key] for key in (
+            "deltas", "uraMarkers", "han", "fu", "yaku", "yakuDetails", "isOpenHand", "cost")}
+        snapshot["lastAction"] = {**event, "isTsumo": tsumo, **details}
+        snapshot["actionHistory"].append(event)
+        snapshot["pendingDiscard"] = None
         snapshot["reactionWindow"] = None
-        snapshot["lastAction"] = {
-            "type": "reach",
-            "actor": actor,
-        }
-        snapshot["phase"] = "reach_declaration"
+        snapshot["kanReactionWindow"] = None
+        snapshot["pendingKan"] = None
+        snapshot["phase"] = "game_end"
+        snapshot["currentActor"] = winner
         snapshot_state.persist(snapshot)
 
+    def create_special_snapshot(self, parent_snapshot, action_type, variant=None, source="user"):
+        actor = parent_snapshot["currentActor"]
+        next_snapshot = copy.deepcopy(parent_snapshot)
 
-    def materialize_reach_discard(self, snapshot):
-        snapshot_state.sync(snapshot)
-        staged = snapshot.get("pendingRiichiDiscard")
-        if not staged:
-            return False
-        actor = staged["actor"]
-        tile = staged["pai"]
-        return self.materialize_reach_declaration_discard(snapshot, actor, tile, bool(staged.get("tsumogiri", False)))
-
-
-    def materialize_reach_declaration_discard(self, snapshot, actor, tile, tsumogiri):
-        snapshot_state.sync(snapshot)
-        if tile in snapshot["hands"][actor]:
-            snapshot["hands"][actor].remove(tile)
-        self.round_progression.promote_delayed_dora_reveal(snapshot)
-        snapshot["pendingDiscard"] = {
-            "actor": actor,
-            "pai": tile,
-            "tsumogiri": bool(tsumogiri),
-            "targetActor": (actor + 1) % 4,
-            "riichi": True,
-        }
-        snapshot["pendingRiichiDiscard"] = None
-        snapshot["reactionWindow"] = None
-        snapshot["lastAction"] = {
-            "type": "dahai",
-            "actor": actor,
-            "pai": tile,
-            "tsumogiri": bool(tsumogiri),
-            "riichi": True,
-        }
-        snapshot["actionHistory"].append(
-            {
-                "type": "dahai",
+        if action_type == "reach" and variant == "declare":
+            if parent_snapshot["riichiAccepted"][actor]:
+                raise ValueError("This seat has already accepted riichi this hand.")
+            if not actor_just_drew(parent_snapshot, actor):
+                raise ValueError("Riichi can only be declared immediately after drawing.")
+            if parent_snapshot["scores"][actor] < 1000:
+                raise ValueError("Riichi requires at least 1000 points.")
+            if not can_declare_riichi(parent_snapshot, actor):
+                raise ValueError("Riichi is not legal in the current position.")
+            next_snapshot["pendingRiichiSeat"] = actor
+            next_snapshot["riichiDeclared"][actor] = True
+            next_snapshot["phase"] = "reach_declaration"
+            next_snapshot["lastAction"] = {
+                "type": "reach",
                 "actor": actor,
-                "pai": tile,
-                "tsumogiri": bool(tsumogiri),
-                "riichi": True,
+                "pai": "",
             }
-        )
-        snapshot["turn"] += 1
-        snapshot["currentActor"] = actor
-        snapshot["phase"] = "reaction_window"
-        snapshot_state.persist(snapshot)
-        return True
+            next_snapshot["actionHistory"].append({
+                "type": "reach",
+                "actor": actor,
+            })
+            next_snapshot["pendingDiscard"] = None
+            next_snapshot["reactionWindow"] = None
+            snapshot_state.persist(next_snapshot)
+            action = dict(type="reach", actor=actor, variant="declare", source=source)
+            return next_snapshot, action
 
+        if action_type == "ryukyoku" and variant == "kyuushu_kyuuhai":
+            if not self.round_progression.can_declare_kyuushu_kyuuhai(parent_snapshot, actor):
+                raise ValueError("This hand cannot declare 9 terminals abortive draw.")
+            self.round_progression.mark_abortive_ryukyoku(next_snapshot, variant, actor=actor)
+            action = {
+                "type": "ryukyoku",
+                "actor": actor,
+                "reason": variant,
+                "reasonLabel": get_abortive_reason_label(variant),
+                "source": source,
+            }
+            return next_snapshot, action
+
+        if action_type == "hora":
+            if not actor_just_drew(parent_snapshot, actor):
+                raise ValueError("Tsumo can only be declared on a self-drawn tile.")
+            if not can_declare_tsumo(parent_snapshot, actor):
+                raise ValueError("Tsumo is not legal in the current position.")
+            winning_tile = snapshot_state.drawn_tile(parent_snapshot, actor)
+            if not winning_tile:
+                raise ValueError("Unable to resolve the tsumo tile for settlement.")
+
+            self.round_progression.promote_delayed_dora_reveal(next_snapshot)
+            self.round_progression.reveal_all_pending_dora(next_snapshot)
+            self._settle_win(next_snapshot, actor, actor, winning_tile)
+            action = {
+                "type": "hora",
+                "actor": actor,
+                "target": actor,
+                "pai": winning_tile,
+                "variant": "tsumo",
+                "source": source,
+            }
+            return next_snapshot, action
+
+        if action_type in ("ankan", "kakan"):
+            entry = next(
+                (
+                    item for item in legal_actions.get_legal_kan_actions(parent_snapshot, actor)
+                    if item["type"] == action_type and item.get("variant") == variant
+                ),
+                None,
+            )
+            if not entry:
+                raise ValueError(f"Kan variant is not legal in the current position: {variant or action_type}")
+            response = {
+                "type": entry["type"],
+                "variant": entry["variant"],
+                "actor": actor,
+                "pai": entry.get("pai"),
+                "consumed": copy.deepcopy(entry.get("consumed") or []),
+                "label": entry.get("label"),
+            }
+            self.apply_self_kan_action(next_snapshot, response)
+            action = copy.deepcopy(response)
+            action["source"] = source
+            return next_snapshot, action
+
+        raise ValueError(f"Unsupported discard-phase special action: {action_type} ({variant})")
+
+    def create_discard_snapshot(self, parent_snapshot, tile, source="user", from_drawn=None):
+        actor = parent_snapshot["currentActor"]
+        next_snapshot = copy.deepcopy(parent_snapshot)
+        if parent_snapshot["phase"] == "reach_declaration":
+            if normalize_tile_family(tile) not in get_valid_riichi_discards(parent_snapshot, actor):
+                raise ValueError("The declaration discard must leave the hand in tenpai.")
+        self.apply_discard(next_snapshot, actor, tile, from_drawn=from_drawn)
+        action = {**next_snapshot["lastAction"], "source": source}
+        if not action.get("riichi"):
+            action.pop("riichi", None)
+        return next_snapshot, action
 
     def apply_discard(self, snapshot, actor, tile, from_drawn=None):
         snapshot_state.sync(snapshot)
-        if tile not in snapshot["hands"][actor]:
-            raise ValueError(f"Tile {tile} not found in actor {actor} hand.")
-        ippatsu_flags = self.round_progression.ensure_ippatsu_flags(snapshot)
-        tsumogiri = False
-        if from_drawn is not None:
-            tsumogiri = bool(from_drawn)
-        elif snapshot["actionHistory"]:
-            last_action = snapshot["actionHistory"][-1]
-            tsumogiri = last_action.get("type") == "tsumo" and last_action.get("actor") == actor and last_action.get("pai") == tile
-        if self.has_pending_riichi(snapshot, actor) and not snapshot["riichiDeclared"][actor]:
-            snapshot["riichiDeclared"][actor] = True
-            snapshot["actionHistory"].append(
-                {
-                    "type": "reach",
-                    "actor": actor,
-                }
-            )
         hand = snapshot["hands"][actor]
-        if tsumogiri and hand.count(tile) > 1:
-            # Remove the DRAWN copy (last occurrence in sorted hand — self.draw_tile
-            # appends then sorts; Python stable sort keeps it after the old copy)
-            last_idx = len(hand) - 1 - hand[::-1].index(tile)
-            hand.pop(last_idx)
-        else:
-            hand.remove(tile)
+        if tile not in hand:
+            raise ValueError(f"Tile {tile} not found in actor {actor} hand.")
+        riichi = snapshot["phase"] == "reach_declaration"
+        tsumogiri = self.resolve_discard_tsumogiri(snapshot, actor, tile, from_drawn)
+        if snapshot["riichiAccepted"][actor] and not tsumogiri:
+            raise ValueError("Only tsumogiri is allowed after riichi.")
+        if normalize_tile_family(tile) in get_forbidden_discard_families_after_self_furo(snapshot, actor):
+            raise ValueError("This discard is forbidden after a call.")
+        hand.remove(tile)
         self.round_progression.promote_delayed_dora_reveal(snapshot)
-        if self.has_pending_riichi(snapshot, actor):
-            self.stage_riichi_discard(snapshot, actor, tile, tsumogiri)
-            return
-
-        if snapshot.get("riichiAccepted", [False, False, False, False])[actor] and ippatsu_flags[actor]:
-            ippatsu_flags[actor] = False
-
-        next_actor = (actor + 1) % 4
-        snapshot["pendingDiscard"] = {
-            "actor": actor,
-            "pai": tile,
-            "tsumogiri": tsumogiri,
-            "targetActor": next_actor,
-            "riichi": False,
-        }
+        if snapshot["riichiAccepted"][actor]:
+            self.round_progression.ensure_ippatsu_flags(snapshot)[actor] = False
+        event = dict(type="dahai", actor=actor, pai=tile, tsumogiri=tsumogiri, riichi=riichi)
+        snapshot["pendingDiscard"] = dict(actor=actor, pai=tile, tsumogiri=tsumogiri,
+                                          targetActor=(actor + 1) % 4, riichi=riichi)
+        snapshot["pendingRiichiDiscard"] = None
         snapshot["reactionWindow"] = None
-        snapshot["lastAction"] = {
-            "type": "dahai",
-            "actor": actor,
-            "pai": tile,
-            "tsumogiri": tsumogiri,
-            "riichi": False,
-        }
-        snapshot["actionHistory"].append(
-            {
-                "type": "dahai",
-                "actor": actor,
-                "pai": tile,
-                "tsumogiri": tsumogiri,
-                "riichi": False,
-            }
-        )
+        snapshot["lastAction"] = event
+        snapshot["actionHistory"].append(event.copy())
         snapshot["turn"] += 1
         snapshot["currentActor"] = actor
         snapshot["phase"] = "reaction_window"
         snapshot_state.persist(snapshot)
 
-
-    def resolve_discard_tsumogiri(self, snapshot, actor, tile, requested=None):
-        """Normalize engine intent against the actual drawn tile and hand contents."""
-        action_history = snapshot.get("actionHistory") or []
-        last_action = action_history[-1] if action_history else {}
-        is_drawn_tile = (
-            last_action.get("type") == "tsumo"
-            and last_action.get("actor") == actor
-            and str(last_action.get("pai") or "") == str(tile or "")
-        )
-        if not is_drawn_tile:
+    @staticmethod
+    def resolve_discard_tsumogiri(snapshot, actor, tile, requested=None):
+        if snapshot_state.drawn_tile(snapshot, actor) != tile:
             return False
-
-        hand = snapshot.get("hands", [[], [], [], []])[actor]
-        if hand.count(tile) <= 1:
-            return True
-        if isinstance(requested, bool):
-            return requested
-        return True
+        return requested is not False or snapshot["hands"][actor].count(tile) == 1
 
     def get_reaction_priority(self, action_type):
         priorities = {
@@ -239,13 +236,8 @@ class RoundActions:
         return priorities.get(action_type, -1)
 
 
-    def can_resolve_hora_reaction(self, snapshot, winner, target, win_tile):
-        return legal_actions.can_resolve_hora_reaction(
-            snapshot,
-            winner,
-            target,
-            win_tile,
-        )
+    def can_resolve_hora_reaction(self, snapshot, winner):
+        return can_declare_ron(snapshot, winner)
 
 
     def normalize_called_tile(self, snapshot, actor, tile):
@@ -295,16 +287,11 @@ class RoundActions:
         self.round_progression.clear_all_ippatsu(snapshot)
         self.round_progression.promote_delayed_dora_reveal(snapshot)
         snapshot_state.persist(snapshot)
-        if action_type == "ankan":
-            consumed = response.get("consumed", [])
-            self.remove_consumed_tiles(snapshot, actor, consumed)
-            snapshot["melds"][actor].append(copy.deepcopy(response))
-        elif action_type == "kakan":
+        if action_type == "kakan":
             self.start_kakan_reaction_window(snapshot, response)
             return
-        elif action_type == "daiminkan":
-            consumed = response.get("consumed", [])
-            self.remove_consumed_tiles(snapshot, actor, consumed)
+        if action_type in ("ankan", "daiminkan"):
+            self.remove_consumed_tiles(snapshot, actor, response.get("consumed", []))
             snapshot["melds"][actor].append(copy.deepcopy(response))
         else:
             raise ValueError(f"Unsupported kan action: {action_type}")
@@ -322,58 +309,73 @@ class RoundActions:
         snapshot_state.persist(snapshot)
 
 
+    def reaction_candidates(self, snapshot, seat):
+        return legal_actions.build_reaction_candidates(
+            snapshot, seat, can_resolve_hora_reaction=self.can_resolve_hora_reaction,
+        )
+
     def build_kan_reaction_window(self, snapshot):
-        snapshot_state.sync(snapshot)
-        pending_kan = snapshot.get("pendingKan")
-        if not pending_kan:
-            return None
+        return self._collect_reactions(snapshot, "pendingKan", "kan")
 
-        actor = int(pending_kan["actor"])
-        seats_in_order = [((actor + offset) % 4) for offset in range(1, 4)]
-        reactions = []
-        reaction_thinking_time_s = 0.0
-
-        for seat in seats_in_order:
-            model_path = self.dependencies.action_weight_path()
-            try:
-                response = self.dependencies.choose_ai_action(snapshot, seat, model_path, accumulate_thinking=False)
-            except Exception as error:  # pylint: disable=broad-except
-                response = {
-                    "type": "none",
-                    "actor": seat,
-                    "variant": "none",
-                    "label": "Pass",
-                    "meta": {
-                        "skip_reason": "kan_reaction_error",
-                        "error": str(error),
-                    },
-                }
-            reaction_thinking_time_s = max(
-                reaction_thinking_time_s,
-                float(((response.get("meta") or {}).get("thinking_time_s") or 0.0)),
-            )
-            reaction_type = response.get("type", "none")
-            if reaction_type == "hora":
-                if not self.can_resolve_hora_reaction(snapshot, seat, actor, pending_kan.get("pai")):
-                    response = {"type": "none", "actor": seat, "variant": "none", "label": "Pass"}
-                    reaction_type = "none"
+    def prepare_reactions(self, snapshot, *, refresh=False):
+        field = reaction_window_field(snapshot)
+        if field is None:
+            raise ValueError("The current state is not waiting for a reaction.")
+        if refresh or not reaction_window_prepared(snapshot, self.dependencies.controlled_seat()):
+            if field == "kanReactionWindow":
+                snapshot[field] = self.build_kan_reaction_window(snapshot)
             else:
-                response = {"type": "none", "actor": seat, "variant": "none", "label": "Pass"}
-                reaction_type = "none"
-            reactions.append(
-                {
-                    "seat": seat,
-                    "response": response,
-                    "priority": self.get_reaction_priority(reaction_type),
-                }
-            )
+                snapshot[field] = self.evaluate_reactions(snapshot)
+        return snapshot[field]
 
-        selected = max(reactions, key=lambda item: (item["priority"], -seats_in_order.index(item["seat"])))
+    @staticmethod
+    def select_reaction(reactions, triggering_seat):
+        return max(reactions, key=lambda item: (
+            item["priority"], -((item["seat"] - triggering_seat) % 4),
+        ))
+
+    def _collect_reactions(self, snapshot, pending_key, window_key):
+        snapshot_state.sync(snapshot)
+        trigger = snapshot.get(pending_key)
+        if not trigger:
+            raise ValueError(f"Missing {pending_key} in the reaction phase.")
+        triggering_seat = int(trigger["actor"])
+        controlled_seat = self.dependencies.controlled_seat()
+        previous = get_active_reaction_window(snapshot)
+        resolved = {
+            item["seat"]: item for item in previous.get("reactions", [])
+            if item.get("seat") in previous.get("resolvedSeats", [])
+        }
+        reactions = []
+        thinking_time = 0.0
+        for offset in range(1, 4):
+            seat = (triggering_seat + offset) % 4
+            if seat in resolved:
+                reactions.append(copy.deepcopy(resolved[seat]))
+                continue
+            response = {"type": "none", "actor": seat, "variant": "none", "label": "Pass"}
+            if seat != controlled_seat:
+                candidates = self.reaction_candidates(snapshot, seat)
+                if candidates:
+                    response = self.dependencies.choose_ai_action(
+                        snapshot, seat, self.dependencies.action_weight_path(),
+                        candidates=candidates, accumulate_thinking=False,
+                    )
+                    thinking_time = max(thinking_time, float(
+                        (response.get("meta") or {}).get("thinking_time_s") or 0.0
+                    ))
+            reactions.append({
+                "seat": seat,
+                "response": response,
+                "priority": self.get_reaction_priority(response["type"]),
+            })
         return {
-            "kan": copy.deepcopy(pending_kan),
+            window_key: copy.deepcopy(trigger),
             "reactions": reactions,
-            "selected": copy.deepcopy(selected),
-            "thinkingTimeS": reaction_thinking_time_s,
+            "selected": copy.deepcopy(self.select_reaction(reactions, triggering_seat)),
+            "thinkingTimeS": thinking_time,
+            "awaitingSeat": controlled_seat,
+            **({"resolvedSeats": list(resolved)} if resolved else {}),
         }
 
 
@@ -400,8 +402,7 @@ class RoundActions:
         snapshot["actionHistory"].append(copy.deepcopy(response))
         snapshot["currentActor"] = actor
         snapshot["phase"] = "kan_reaction_window"
-        snapshot_state.persist(snapshot)
-        snapshot["kanReactionWindow"] = self.build_kan_reaction_window(snapshot)
+        snapshot["kanReactionWindow"] = None
         snapshot_state.persist(snapshot)
 
 
@@ -435,109 +436,7 @@ class RoundActions:
 
 
     def evaluate_reactions(self, snapshot):
-        snapshot_state.sync(snapshot)
-        pending_discard = snapshot.get("pendingDiscard")
-        if not pending_discard:
-            return None
-
-        discard_actor = pending_discard["actor"]
-        seats_in_order = [((discard_actor + offset) % 4) for offset in range(1, 4)]
-        reactions = []
-        reaction_thinking_time_s = 0.0
-
-        for seat in seats_in_order:
-            if seat == self.dependencies.controlled_seat():
-                response = {"type": "none", "actor": seat, "variant": "none", "label": "Pass"}
-            else:
-                model_path = self.dependencies.action_weight_path()
-                try:
-                    response = self.dependencies.choose_ai_action(snapshot, seat, model_path, accumulate_thinking=False)
-                except Exception as error:  # pylint: disable=broad-except
-                    response = {
-                        "type": "none",
-                        "actor": seat,
-                        "variant": "none",
-                        "label": "Pass",
-                        "meta": {
-                            "skip_reason": "reaction_error",
-                            "error": str(error),
-                        },
-                    }
-            reaction_thinking_time_s = max(
-                reaction_thinking_time_s,
-                float(((response.get("meta") or {}).get("thinking_time_s") or 0.0)),
-            )
-            reaction_type = response.get("type", "none")
-            if seat != pending_discard["targetActor"] and reaction_type == "chi":
-                response = {"type": "none", "actor": seat, "meta": {"skip_reason": "non_adjacent_chi"}}
-                reaction_type = "none"
-            elif reaction_type == "hora":
-                if not self.can_resolve_hora_reaction(snapshot, seat, discard_actor, pending_discard["pai"]):
-                    response = {
-                        "type": "none",
-                        "actor": seat,
-                        "variant": "none",
-                        "label": "Pass",
-                        "meta": {
-                            "skip_reason": "invalid_hora_reaction",
-                            "original": copy.deepcopy(response),
-                        },
-                    }
-                    reaction_type = "none"
-            elif (
-                reaction_type in ("chi", "pon", "daiminkan")
-                and snapshot.get("riichiAccepted", [False, False, False, False])[seat]
-            ):
-                response = {
-                    "type": "none",
-                    "actor": seat,
-                    "variant": "none",
-                    "label": "Pass",
-                    "meta": {
-                        "skip_reason": "riichi_blocked",
-                        "original": copy.deepcopy(response),
-                    },
-                }
-                reaction_type = "none"
-            elif reaction_type in ("chi", "pon", "daiminkan"):
-                resolved_consumed = resolve_reaction_hand_consumed(
-                    snapshot["hands"][seat],
-                    response,
-                    pending_discard["pai"],
-                    normalize_tile_family,
-                )
-                expected_count = get_reaction_expected_hand_count(reaction_type) or 0
-                if len(resolved_consumed) != expected_count:
-                    response = {
-                        "type": "none",
-                        "actor": seat,
-                        "variant": "none",
-                        "label": "Pass",
-                        "meta": {
-                            "skip_reason": "invalid_reaction_consumed",
-                            "original": copy.deepcopy(response),
-                        },
-                    }
-                    reaction_type = "none"
-                else:
-                    response = copy.deepcopy(response)
-                    response["consumed"] = copy.deepcopy(resolved_consumed)
-            reactions.append(
-                {
-                    "seat": seat,
-                    "response": response,
-                    "priority": self.get_reaction_priority(reaction_type),
-                }
-            )
-
-        selected = max(reactions, key=lambda item: (item["priority"], -seats_in_order.index(item["seat"])))
-
-        return {
-            "discard": copy.deepcopy(pending_discard),
-            "reactions": reactions,
-            "selected": copy.deepcopy(selected),
-            "thinkingTimeS": reaction_thinking_time_s,
-        }
+        return self._collect_reactions(snapshot, "pendingDiscard", "discard")
 
 
     def finalize_pending_discard_to_river(self, snapshot):
@@ -564,30 +463,7 @@ class RoundActions:
                 winner = int(response.get("actor", snapshot.get("currentActor", 0)))
                 target = int(pending_kan.get("actor", snapshot.get("currentActor", 0)))
                 win_tile = str(pending_kan.get("pai") or "")
-                result = compute_hora_result(snapshot, winner, target, win_tile, False)
-                snapshot["kanReactionWindow"] = None
-                snapshot["pendingKan"] = None
-                snapshot["pendingDiscard"] = None
-                snapshot["reactionWindow"] = None
-                snapshot["lastAction"] = {
-                    "type": "hora",
-                    "actor": winner,
-                    "target": target,
-                    "pai": win_tile,
-                    "isTsumo": False,
-                    "deltas": copy.deepcopy(result["deltas"]),
-                    "uraMarkers": copy.deepcopy(result["uraMarkers"]),
-                    "han": result.get("han"),
-                    "fu": result.get("fu"),
-                    "yaku": copy.deepcopy(result.get("yaku", [])),
-                    "yakuDetails": copy.deepcopy(result.get("yakuDetails", [])),
-                    "isOpenHand": result.get("isOpenHand"),
-                    "cost": copy.deepcopy(result.get("cost", {})),
-                }
-                snapshot["actionHistory"].append(copy.deepcopy(response))
-                snapshot["phase"] = "game_end"
-                snapshot["currentActor"] = winner
-                snapshot_state.persist(snapshot)
+                self._settle_win(snapshot, winner, target, win_tile)
                 return
 
             raise ValueError(f"Unsupported kan reaction action: {response}")
@@ -613,27 +489,8 @@ class RoundActions:
 
         if action_type == "hora":
             winner = int(response.get("actor", discard["targetActor"]))
-            target = int(response.get("target", discard["targetActor"]))
-            result = compute_hora_result(snapshot, winner, target, str(discard["pai"]), False)
-            snapshot["lastAction"] = {
-                "type": "hora",
-                "actor": winner,
-                "target": target,
-                "pai": str(discard["pai"]),
-                "isTsumo": False,
-                "deltas": copy.deepcopy(result["deltas"]),
-                "uraMarkers": copy.deepcopy(result["uraMarkers"]),
-                "han": result.get("han"),
-                "fu": result.get("fu"),
-                "yaku": copy.deepcopy(result.get("yaku", [])),
-                "yakuDetails": copy.deepcopy(result.get("yakuDetails", [])),
-                "isOpenHand": result.get("isOpenHand"),
-                "cost": copy.deepcopy(result.get("cost", {})),
-            }
-            snapshot["actionHistory"].append(copy.deepcopy(response))
-            snapshot["phase"] = "game_end"
-            snapshot["currentActor"] = response.get("actor", discard["targetActor"])
-            snapshot_state.persist(snapshot)
+            target = int(discard["actor"])
+            self._settle_win(snapshot, winner, target, str(discard["pai"]))
             return
 
         # Riichi is accepted before processing the following meld.
@@ -646,7 +503,6 @@ class RoundActions:
                 raise ValueError(f"Riichi player cannot {action_type}.")
             self.round_progression.clear_all_ippatsu(snapshot)
             actor = response["actor"]
-            consumed = get_reaction_hand_consumed(response, discard["pai"], normalize_tile_family)
             resolved_consumed = resolve_reaction_hand_consumed(snapshot["hands"][actor], response, discard["pai"], normalize_tile_family)
             self.remove_consumed_tiles(snapshot, actor, resolved_consumed)
             response = copy.deepcopy(response)

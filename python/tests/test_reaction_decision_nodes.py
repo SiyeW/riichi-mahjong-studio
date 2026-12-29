@@ -4,7 +4,6 @@ from dataclasses import replace
 from unittest import mock
 
 from rms_backend.records import authored_projection as game_record_storage
-from rms_backend import legal_actions
 from rms_backend import reaction_decision_history
 from rms_backend import service
 
@@ -68,20 +67,13 @@ def riichi_ankan_game():
     snapshot["currentActor"] = 0
     snapshot["riichiAccepted"] = [True, False, False, False]
     snapshot["riichiDiscardState"] = "ankan_choice"
-    snapshot["hands"][0] = [
-        "1m", "2m", "3m", "4m", "5m", "6m", "7m",
-        "1p", "2p", "3p", "9s", "9s", "9s", "9s",
-    ]
-    snapshot["actionHistory"] = [{"type": "tsumo", "actor": 0, "pai": "9s"}]
+    hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "1p", "2p", "3p", "9s", "9s", "9s"]
+    snapshot["initialHands"][0] = hand
+    snapshot["hands"][0] = hand + ["9s"]
+    snapshot["lastAction"] = {"type": "tsumo", "actor": 0, "pai": "9s"}
+    snapshot["actionHistory"] = [snapshot["lastAction"]]
     service.persist_snapshot_state(snapshot)
-    kan = {
-        "type": "ankan",
-        "variant": "ankan:9s",
-        "pai": "9s",
-        "consumed": ["9s"] * 4,
-        "label": "Closed Kan 9s",
-    }
-    return game, root_id, kan
+    return game, root_id
 
 
 class ReactionDecisionNodeTests(unittest.TestCase):
@@ -110,6 +102,8 @@ class ReactionDecisionNodeTests(unittest.TestCase):
         self.assertTrue(pass_node["isDecision"])
         self.assertEqual(draw_node["action"]["type"], "tsumo")
         self.assertEqual(draw_node["action"]["actor"], 1)
+        self.assertEqual(draw_node["action"]["pai"], draw_node["snapshot"]["lastAction"]["pai"])
+        self.assertEqual(draw_node["snapshot"]["phase"], "discard")
         self.assertFalse(draw_node["isDecision"])
         self.assertEqual(
             service.build_legal_actions(pass_node["snapshot"], controlled_seat=1),
@@ -309,7 +303,7 @@ class ReactionDecisionNodeTests(unittest.TestCase):
             mock.patch.object(service.ROUND_ACTIONS, "can_resolve_hora_reaction", return_value=True),
             mock.patch.object(service.ROUND_ACTIONS, "finalize_kakan_resolution", side_effect=finish_kakan),
         ):
-            service.GAME_FLOW.advance_kan_reaction_window(game, snapshot)
+            service.GAME_FLOW.advance(game)
 
         pass_id = game["nodes"][root_id]["mainChildId"]
         draw_id = game["nodes"][pass_id]["mainChildId"]
@@ -318,17 +312,21 @@ class ReactionDecisionNodeTests(unittest.TestCase):
         self.assertEqual(game["nodes"][pass_id]["action"]["actor"], 1)
         self.assertEqual(game["nodes"][draw_id]["action"]["type"], "tsumo")
         self.assertEqual(game["nodes"][draw_id]["action"]["actor"], 0)
+        self.assertEqual(game["nodes"][draw_id]["action"]["pai"], snapshot["rinshanWall"][0])
         self.assertFalse(game["nodes"][draw_id]["isDecision"])
 
+    def test_riichi_rejects_direct_hand_discard_even_for_an_identical_tile(self):
+        game, root_id = riichi_ankan_game()
+        snapshot = game["nodes"][root_id]["snapshot"]
+        for tile in ("1m", "9s"):
+            with self.subTest(tile=tile), self.assertRaisesRegex(ValueError, "tsumogiri"):
+                service.ROUND_ACTIONS.create_discard_snapshot(snapshot, tile, from_drawn=False)
+
     def test_riichi_ankan_skip_is_recorded_before_forced_discard(self):
-        game, root_id, kan = riichi_ankan_game()
+        game, root_id = riichi_ankan_game()
         service.STATE["game"] = game
 
-        with (
-            mock.patch.object(legal_actions, "get_legal_kan_actions", return_value=[kan]),
-            mock.patch.object(service, "get_ankan_candidates", return_value=["9s"]),
-            mock.patch.object(service.DECISION_ANALYSIS, "ensure_cached"),
-        ):
+        with mock.patch.object(service.DECISION_ANALYSIS, "ensure_cached"):
             service.REVIEW_SESSION.submit_riichi_ankan_skip()
 
         pass_id = game["nodes"][root_id]["mainChildId"]
@@ -340,21 +338,12 @@ class ReactionDecisionNodeTests(unittest.TestCase):
         self.assertFalse(game["nodes"][discard_id]["isDecision"])
 
     def test_ai_riichi_ankan_skip_is_recorded_before_forced_discard(self):
-        game, root_id, kan = riichi_ankan_game()
+        game, root_id = riichi_ankan_game()
         service.STATE["game"] = game
-        ai_discard = {
-            "type": "dahai",
-            "actor": 0,
-            "pai": "9s",
-            "tsumogiri": True,
-        }
-
-        with (
-            mock.patch.object(legal_actions, "get_legal_kan_actions", return_value=[kan]),
-            mock.patch.object(service, "get_ankan_candidates", return_value=["9s"]),
-            mock.patch.object(service.GAME_FLOW, "choose_ai_discard", return_value=ai_discard),
-        ):
-            service.GAME_FLOW.process_ai_discard(game, game["nodes"][root_id]["snapshot"], 0)
+        snapshot = game["nodes"][root_id]["snapshot"]
+        skip = next(a for a in service.build_legal_actions(snapshot, 0) if a.get("variant") == "skip_ankan")
+        with mock.patch.object(service, "choose_ai_action_for_current_node", return_value=skip):
+            service.GAME_FLOW.process_ai_discard(game, snapshot, 0)
 
         pass_id = game["nodes"][root_id]["mainChildId"]
         discard_id = game["nodes"][pass_id]["mainChildId"]
@@ -371,7 +360,7 @@ class ReactionDecisionNodeTests(unittest.TestCase):
             snapshot,
             snapshot["reactionWindow"]["selected"],
         )
-        service.ROUND_ACTIONS.draw_one(snapshot, 1)
+        service.ROUND_ACTIONS.draw_tile(snapshot, 1)
         snapshot["phase"] = "discard"
         child_id = service.TREE_EDITS.create_node(
             game,
@@ -498,7 +487,7 @@ class ReactionDecisionNodeTests(unittest.TestCase):
             snapshot,
             snapshot["reactionWindow"]["selected"],
         )
-        service.ROUND_ACTIONS.draw_one(snapshot, 1)
+        service.ROUND_ACTIONS.draw_tile(snapshot, 1)
         snapshot["phase"] = "discard"
         child_id = service.TREE_EDITS.create_node(
             game,

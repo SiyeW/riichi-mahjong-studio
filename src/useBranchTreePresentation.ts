@@ -173,17 +173,18 @@ const treeGraph = computed(() => {
       if (isControlledAction && showTreeComparisons.value && node.comparison) {
         const c = node.comparison
         const bestP = c.bestProbability || 0
-        const raw = bestP > 0
-          ? Math.max(0, Math.min(1, c.chosenProbability / bestP))
-          : (c.isBest ? 1 : 0)
-        if (typeof raw === 'number' && isFinite(raw)) {
+        const raw = c.isBest ? 1 : (bestP > 0 ? c.chosenProbability / bestP : 0)
+        if (Number.isFinite(raw)) {
           const p = Math.max(0, Math.min(1, raw))
-          if (p >= threshold) {
-            const t = (p - threshold) / (1 - threshold || 0.001)
+          // The 100% endpoint stays green even when the upper interval collapses.
+          if (p === 1) {
+            fill = 'hsl(120, 70%, 45%)'
+          } else if (p >= threshold) {
+            const t = (p - threshold) / (1 - threshold)
             const h = 60 + t * 60
             fill = `hsl(${h}, 70%, 45%)`
           } else {
-            const t = p / (threshold || 0.001)
+            const t = p / threshold
             const h = t * 60
             fill = `hsl(${h}, 75%, 48%)`
           }

@@ -5,6 +5,50 @@ incompatible changes.
 
 ## [Unreleased]
 
+## [1.0.0-dev.3] - 2026-12-29
+
+<div lang="zh-CN">
+
+### 中文
+
+- 修复对局模式下 AI 对手可能无法正确执行吃、碰、杠、荣和等操作的问题。
+- 修复部分情况下摸牌、手切、摸切和立直宣言的记录错误。
+- 修复立直后暗杠、九种九牌流局及部分和牌结算错误。
+- 修复加杠牌张的显示问题，以及部分涉及赤宝牌、杠宝牌的计算和牌谱导出错误。
+- 修复差异阈值设为 100% 时，首选动作也被错误标记的问题。
+- 牌桌现在会尽可能保持在整个窗口的水平中央，移除牌桌位置设置。
+- 加快旧版牌谱存档的转换与保存，改善内置示例牌谱的打开和保存体验。
+
+</div>
+
+<div lang="ja-JP">
+
+### 日本語
+
+- 対局モードで AI の対戦相手がチー、ポン、カン、ロンなどを正しく行えないことがある不具合を修正しました。
+- ツモ、手出し、ツモ切り、リーチ宣言が正しく記録されないことがある不具合を修正しました。
+- リーチ後の暗槓、九種九牌による流局、一部の和了時の点数精算に関する不具合を修正しました。
+- 加槓牌の表示のほか、赤ドラや槓ドラに関する点数計算や牌譜のエクスポートの不具合を修正しました。
+- 「差分のしきい値」を 100% に設定すると、第一候補を選んでも誤りとして表示される不具合を修正しました。
+- 牌卓をできる限りウィンドウ全体の左右中央に配置するようにし、牌卓の位置設定を削除しました。
+- 旧形式の牌譜ファイルの変換と保存を高速化し、付属のサンプル牌譜を開く際や保存する際の待ち時間を短縮しました。
+
+</div>
+
+<div lang="en-US">
+
+### English
+
+- Fix an issue that could prevent AI opponents from calling chi, pon, kan, or ron correctly in Play Mode.
+- Fix cases where draws, tedashi, tsumogiri, and riichi declarations were recorded incorrectly.
+- Fix issues with concealed kans after riichi, abortive draws for nine terminals and honors, and score settlement for some winning hands.
+- Fix the display of added kan tiles and correct scoring and record export errors involving red dora and kan dora.
+- Fix an issue that flagged even the top recommendation as a mistake when the difference threshold was set to 100%.
+- Keep the table as close as possible to the horizontal center of the window and remove the table position setting.
+- Speed up conversion and saving of older record files and reduce the time it takes to open and save the bundled example.
+
+</div>
+
 ## [1.0.0-dev.2] - 2026-10-31
 
 <div lang="zh-CN">

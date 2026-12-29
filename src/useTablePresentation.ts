@@ -10,7 +10,8 @@ import type { MahjongPresentationLabels } from './useMahjongPresentationLabels'
 import type { StudioSettings } from './contracts/settings'
 import type { GameAction, GameTreeNode, GameView } from './contracts/game'
 import type { StudioStatus } from './contracts/runtime'
-import { normalizeTileFamily, toRedFiveDisplayTile } from './tileNotation.ts'
+import { normalizeTileFamily } from './tileNotation.ts'
+import { meldTiles } from './tiles/meldTiles.ts'
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
 type DiscardEntry = NonNullable<GameView['analysis']>['discardEntries'][number]
@@ -31,7 +32,7 @@ export interface MeldDisplayTile {
   tile: string
   isBack: boolean
   tileClass: string
-  isKakan?: boolean
+  stackedTile?: string
 }
 
 export interface RiverDisplaySlot {
@@ -111,12 +112,12 @@ export function useTablePresentation(options: {
       const targetPai = String(pendingKan.pai || '')
       let upgraded = false
       return seatMelds.map((meld) => {
-        if (!upgraded && meld?.type === 'pon' && String(meld.pai || '') === targetPai) {
+        if (!upgraded && meld?.type === 'pon' && normalizeTileFamily(meld.pai) === normalizeTileFamily(targetPai)) {
           upgraded = true
           return {
             ...meld,
             type: 'kakan',
-            pai: targetPai,
+            kakan: targetPai,
           }
         }
         return meld
@@ -288,37 +289,18 @@ export function useTablePresentation(options: {
   }
 
   function meldDisplayTiles(meld: Record<string, unknown>, actor: number): MeldDisplayTile[] {
-    const consumed: string[] = Array.isArray(meld.consumed) ? meld.consumed.map((tile) => String(tile)) : []
-    const pai = typeof meld.pai === 'string' ? meld.pai : ''
+    const { held: consumed, called: pai, added: stackedTile } = meldTiles(meld, actor, gameView.table?.actionHistory)
     const type = typeof meld.type === 'string' ? meld.type : ''
-    const fromSeat: number | undefined = meld.from !== undefined ? Number(meld.from) : undefined
+    const sourceSeat = meld.from ?? meld.target
+    const fromSeat = sourceSeat === undefined ? undefined : Number(sourceSeat)
 
     if (type === 'ankan') {
-      return consumed.map((tile, i) => {
-        const isOuter = i === 0 || i === 3
-        let displayTile = tile
-        if (!isOuter && (tile === '5m' || tile === '5p' || tile === '5s')) {
-          displayTile = toRedFiveDisplayTile(tile)
-        }
-        return { tile: displayTile, isBack: isOuter, tileClass: '' }
-      })
-    }
-    if (type === 'kakan') {
-      const fromPon = fromSeat !== undefined ? (fromSeat - actor + 4) % 4 : -1
-      let rotateIndex: number
-      if (fromPon === 3) {
-        rotateIndex = 0
-      } else if (fromPon === 2) {
-        rotateIndex = 1
-      } else {
-        rotateIndex = 2
+      // Show the actual red five between the two backs, never invent one.
+      const red = consumed.findIndex(tile => tile !== normalizeTileFamily(tile))
+      if ((red === 0 || red === 3) && consumed.length === 4) {
+        [consumed[1], consumed[red]] = [consumed[red]!, consumed[1]!]
       }
-      return [pai, pai, pai].map((tile, i) => ({
-        tile,
-        isBack: false,
-        tileClass: i === rotateIndex ? 'rotate' : '',
-        isKakan: i === rotateIndex,
-      }))
+      return consumed.map((tile, i) => ({ tile, isBack: i === 0 || i === 3, tileClass: '' }))
     }
     if (type === 'daiminkan') {
       const fromKan = fromSeat !== undefined ? (fromSeat - actor + 4) % 4 : -1
@@ -356,24 +338,16 @@ export function useTablePresentation(options: {
       }
       return ordered.map((tile, i) => ({ tile, isBack: false, tileClass: i === rotateIndex ? 'rotate' : '' }))
     }
-    if (type === 'pon') {
+    if (type === 'pon' || type === 'kakan') {
       const fromPon = fromSeat !== undefined ? (fromSeat - actor + 4) % 4 : -1
-      let ordered: string[]
-      let rotateIndex: number
-      if (fromPon === 3) {
-        ordered = [pai, consumed[0], consumed[1]]
-        rotateIndex = 0
-      } else if (fromPon === 2) {
-        ordered = [consumed[0], pai, consumed[1]]
-        rotateIndex = 1
-      } else {
-        ordered = [consumed[0], consumed[1], pai]
-        rotateIndex = 2
-      }
+      const rotateIndex = fromPon === 3 ? 0 : fromPon === 2 ? 1 : 2
+      const ordered = [consumed[0], consumed[1]]
+      ordered.splice(rotateIndex, 0, pai)
       return ordered.filter(Boolean).map((tile, i) => ({
         tile,
         isBack: false,
         tileClass: i === rotateIndex ? 'rotate' : '',
+        stackedTile: i === rotateIndex ? stackedTile : undefined,
       }))
     }
     const tiles = [...consumed, pai].filter(Boolean)

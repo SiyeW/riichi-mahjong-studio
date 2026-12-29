@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import net from 'node:net'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { _electron as electron } from 'playwright'
 
@@ -25,11 +25,18 @@ async function installStartupHooks(port) {
     if (Date.now() > deadline) throw Error('Packaged inspector did not start')
     if (!target) await delay(20)
   }
+  // A cold NetTCPIP/CIM provider can stall while the executable is paused.
+  const listeners = execFileSync('netstat.exe', ['-ano', '-p', 'TCP'], {
+    encoding: 'utf8', windowsHide: true, timeout: 5000,
+  }).split(/\r?\n/).map(line => line.trim().split(/\s+/))
+    .filter(([protocol, local, remote]) => protocol === 'TCP'
+      && local === `127.0.0.1:${port}` && remote === '0.0.0.0:0')
+  assert.equal(listeners.length, 1, 'expected a unique loopback listener')
+  const pid = Number(listeners[0].at(-1))
+  assert.ok(Number.isSafeInteger(pid) && pid > 0)
   const actual = execFileSync('powershell.exe', ['-NoProfile', '-Command',
-    `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); `
-    + `$rmsPid=Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort ${port} | Select-Object -First 1 -ExpandProperty OwningProcess; `
-    + `(Get-CimInstance Win32_Process -Filter "ProcessId=$rmsPid").ExecutablePath`,
-  ], { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim()
+    `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); (Get-Process -Id ${pid}).Path`,
+  ], { encoding: 'utf8', windowsHide: true, timeout: 10000 }).trim()
   assert.equal(await fs.realpath(actual), await fs.realpath(executable), 'verify listener ownership before debugger commands')
   const socket = new WebSocket(target.webSocketDebuggerUrl)
   const waiting = new Map()
@@ -114,7 +121,11 @@ try {
   } })
   await fs.mkdir(path.join(directory, 'records'))
   await fs.mkdir(path.join(directory, 'browser'))
-  await fs.copyFile(path.join(root, 'examples/example-record.mjstudio'), path.join(directory, 'records/example-record.mjstudio'))
+  const example = path.join(source, 'records/example-record.mjstudio')
+  const packaged = await fs.readFile(example)
+  assert.ok(packaged.equals(await fs.readFile(path.join(root, 'release/example-record.mjstudio'))),
+    'the bundled example must match the verified release input')
+  await fs.copyFile(example, path.join(directory, 'records/example-record.mjstudio'))
   await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({
     display: { language: 'zh-CN' }, records: { saveRecoveryOnExit: false },
     engines: { schemaVersion: 2, profiles: [], loadedProfileIds: [], outputAssignments: {} },
@@ -130,7 +141,15 @@ try {
     timeout: 30_000,
   })
   try { [application] = await Promise.all([launching, installStartupHooks(port)]) }
-  catch (error) { await launching.catch(() => {}); throw error }
+  catch (error) {
+    // Playwright's Windows launcher can exit without retiring the paused child.
+    spawnSync('powershell.exe', ['-NoProfile', '-Command',
+      'Get-Process -Name "Riichi Mahjong Studio" -ErrorAction SilentlyContinue | '
+      + 'Where-Object { $_.Path -eq $env:RMS_SMOKE_EXE } | Stop-Process -Force',
+    ], { env: { ...env, RMS_SMOKE_EXE: executable }, windowsHide: true, timeout: 10000 })
+    await launching.catch(() => {})
+    throw error
+  }
   const runtime = await application.evaluate(({ app }) => ({
     packaged: app.isPackaged, appPath: app.getAppPath(), userData: app.getPath('userData'),
     executable: process.execPath, electron: process.versions.electron, node: process.versions.node,

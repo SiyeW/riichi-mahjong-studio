@@ -78,10 +78,14 @@ try {
     await page.locator('.toolbar').getByRole('button', { name: '进入研究模式', exact: true }).click()
     await page.locator('.toolbar').getByRole('button', { name: '进入对局模式', exact: true }).waitFor()
   }
-  await page.locator('.grid-main').dispatchEvent('wheel', { deltaY: -100 })
+  // Hit-test the restored table; dispatchEvent would bypass an inert ancestor.
+  await page.locator('.grid-main').hover()
+  await page.mouse.wheel(0, -100)
   await page.waitForFunction(async original => (await window.studioAPI.getGameView()).view.currentNodeId !== original,
     initial.view.currentNodeId)
-  assert.equal(await page.locator('[inert]').count(), 0)
+  assert.equal(await page.locator(':is(.toolbar, .grid-main)').evaluateAll(
+    elements => elements.length === 2 && elements.every(element => !element.closest('[inert]')),
+  ), true, 'restoring the record must unlock both the toolbar and the table')
   assert.equal(JSON.parse(await fs.readFile(path.join(recovery, 'legacy-migration.json'), 'utf8')).version, 1)
 
   if (process.env.RMS_RECORD_MOTION_PROFILE) {

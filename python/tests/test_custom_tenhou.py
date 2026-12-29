@@ -49,6 +49,34 @@ def make_document(rounds):
 
 
 class CustomTenhouTests(unittest.TestCase):
+    def test_added_kan_round_trip_keeps_called_red_five_and_repeated_indicators(self):
+        data = make_round(0, kyotaku=0)
+        data[7][data[7].index(51)] = data[5][0]
+        data[5] = [51, 27]
+        data[6] = [60, 60]
+        data[8] = ["p511515", *data[8], 28]
+        data[9] = [14, "k15511515", 60]
+        data[2] = [26, 26]
+        game, _ = build_custom_tenhou_game(make_document([data]), "game_test", "2026-08-02T00:00:00Z")
+        game["currentNodeId"] = game["mainLeafNodeId"]
+        for local in (False, True):
+            if local:
+                # Live kakan actions omit the source; dora nodes use pai.
+                for node in game["nodes"].values():
+                    action = node.get("action") or {}
+                    if action.get("type") == "kakan":
+                        action.pop("target", None)
+                        action["consumed"].reverse()
+                    elif action.get("type") == "dora":
+                        action["pai"] = action.pop("dora_marker")
+            with self.subTest(local=local):
+                exported = normalize_custom_tenhou_input(export_custom_tenhou(game)["mortal"])
+                events, _ = decode_custom_tenhou_log(exported)
+                kan = next(event for event in events if event["type"] == "kakan")
+                self.assertEqual(kan["consumed"], ["5m", "5m", "5mr"])
+                self.assertEqual((kan["target"], kan["pai"]), (0, "5m"))
+                self.assertEqual(exported["log"][0][2], [26, 26])
+
     def test_riichi_is_accepted_when_declaration_tile_is_called(self):
         round_data = make_round(0, kyotaku=0)
         round_data[6] = ['r14']

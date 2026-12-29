@@ -55,7 +55,7 @@ class PlayPrefetchTest(unittest.TestCase):
         tile = snapshot["hands"][0][0]
 
         with mock.patch.object(service.ROUND_ACTIONS, "evaluate_reactions") as evaluate:
-            next_snapshot, _action = service.REVIEW_SESSION.create_discard_snapshot(
+            next_snapshot, _action = service.ROUND_ACTIONS.create_discard_snapshot(
                 snapshot,
                 tile,
             )
@@ -129,10 +129,7 @@ class PlayPrefetchTest(unittest.TestCase):
             "label": "Closed Kan 9s",
         }
 
-        with (
-            mock.patch.object(legal_actions, "get_legal_kan_actions", return_value=[kan]),
-            mock.patch.object(service, "get_ankan_candidates", return_value=["9s"]),
-        ):
+        with mock.patch.object(legal_actions, "get_legal_kan_actions", return_value=[kan]):
             actions = service.build_legal_actions(snapshot, controlled_seat=0)
 
         skip = next(action for action in actions if action["type"] == "none")
@@ -147,10 +144,7 @@ class PlayPrefetchTest(unittest.TestCase):
         snapshot["riichiAccepted"] = [True, False, False, False]
         snapshot["riichiDiscardState"] = "ankan_choice"
 
-        with (
-            mock.patch.object(legal_actions, "get_legal_kan_actions", return_value=[]),
-            mock.patch.object(service, "get_ankan_candidates", return_value=[]),
-        ):
+        with mock.patch.object(legal_actions, "get_legal_kan_actions", return_value=[]):
             actions = service.build_legal_actions(snapshot, controlled_seat=0)
 
         self.assertEqual(actions, [])
@@ -207,11 +201,17 @@ class PlayPrefetchTest(unittest.TestCase):
         actor = 1
         snapshot["phase"] = "discard"
         snapshot["currentActor"] = actor
+        snapshot["hands"][actor] = [
+            "1m", "2m", "3m", "4m", "5m", "6m", "7m",
+            "8m", "9m", "1p", "1p", "2p", "2p", "3p",
+        ]
+        snapshot["actionHistory"] = [{"type": "tsumo", "actor": actor, "pai": "3p"}]
+        service.persist_snapshot_state(snapshot)
 
         with mock.patch.object(
-            service.GAME_FLOW,
-            "choose_ai_discard",
-            return_value={"type": "reach", "actor": actor},
+            service,
+            "choose_ai_action_for_current_node",
+            return_value={"type": "reach", "variant": "declare", "actor": actor},
         ):
             service.GAME_FLOW.process_ai_discard(game, snapshot, actor)
 
@@ -248,7 +248,7 @@ class PlayPrefetchTest(unittest.TestCase):
         parent_id = game["currentNodeId"]
         snapshot = game["nodes"][parent_id]["snapshot"]
         tile = snapshot["hands"][0][0]
-        replay_snapshot, replay_action = service.REVIEW_SESSION.create_discard_snapshot(
+        replay_snapshot, replay_action = service.ROUND_ACTIONS.create_discard_snapshot(
             snapshot,
             tile,
             source="mortal-report",
@@ -279,7 +279,7 @@ class PlayPrefetchTest(unittest.TestCase):
         service.GAME_FLOW.advance(game)
         snapshot = service.get_current_snapshot()
         tile = snapshot["hands"][0][0]
-        next_snapshot, action = service.REVIEW_SESSION.create_discard_snapshot(
+        next_snapshot, action = service.ROUND_ACTIONS.create_discard_snapshot(
             snapshot,
             tile,
             source="mortal-report",

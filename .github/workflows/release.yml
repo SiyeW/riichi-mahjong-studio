@@ -57,8 +57,8 @@ jobs:
       - name: Run project checks
         run: npm run check
 
-      - name: Verify release inputs
-        run: npm run check:release-inputs
+      - name: Build and verify bundled example and release inputs
+        run: npm run build:example:win
 
       - name: Build backend
         run: npm run build:backend:win

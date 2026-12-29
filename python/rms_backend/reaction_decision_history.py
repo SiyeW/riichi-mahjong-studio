@@ -15,14 +15,12 @@ Snapshot = dict[str, Any]
 
 
 def get_active_reaction_window(snapshot: Snapshot) -> dict[str, Any]:
-    if snapshot.get("phase") == "reaction_window":
-        return snapshot.get("reactionWindow") or {}
-    if snapshot.get("phase") == "kan_reaction_window":
-        return snapshot.get("kanReactionWindow") or {}
-    return {}
+    field = reaction_window_field(snapshot)
+    window = snapshot.get(field) if field else None
+    return window if isinstance(window, dict) else {}
 
 
-def _reaction_window_field(snapshot: Snapshot) -> str | None:
+def reaction_window_field(snapshot: Snapshot) -> str | None:
     if snapshot.get("phase") == "reaction_window":
         return "reactionWindow"
     if snapshot.get("phase") == "kan_reaction_window":
@@ -30,14 +28,20 @@ def _reaction_window_field(snapshot: Snapshot) -> str | None:
     return None
 
 
-def _decision_snapshot(snapshot: Snapshot, seat: int) -> Snapshot:
-    next_snapshot = copy.deepcopy(snapshot)
-    window_field = _reaction_window_field(next_snapshot)
-    if window_field is None:
-        return next_snapshot
-    reaction_window = next_snapshot.get(window_field)
-    if not isinstance(reaction_window, dict):
-        return next_snapshot
+def reaction_window_prepared(snapshot: Snapshot, controlled_seat: int) -> bool:
+    # Imported windows can expose historical choices without having queried
+    # anybody for live play. Old failed preparations are also not answers.
+    window = get_active_reaction_window(snapshot)
+    if not isinstance(window.get("selected"), dict) or window.get("awaitingSeat", controlled_seat) != controlled_seat:
+        return False
+    return not any(
+        ((item.get("response") or {}).get("meta") or {}).get("skip_reason")
+        in ("reaction_error", "kan_reaction_error")
+        for item in window.get("reactions", []) if isinstance(item, dict)
+    )
+
+
+def mark_reaction_resolved(reaction_window: dict[str, Any], seat: int) -> None:
     resolved_seats = [
         int(value)
         for value in reaction_window.get("resolvedSeats", [])
@@ -46,6 +50,13 @@ def _decision_snapshot(snapshot: Snapshot, seat: int) -> Snapshot:
     if seat not in resolved_seats:
         resolved_seats.append(seat)
     reaction_window["resolvedSeats"] = resolved_seats
+
+
+def _decision_snapshot(snapshot: Snapshot, seat: int) -> Snapshot:
+    next_snapshot = copy.deepcopy(snapshot)
+    window = get_active_reaction_window(next_snapshot)
+    if window:
+        mark_reaction_resolved(window, seat)
     return next_snapshot
 
 
@@ -87,7 +98,7 @@ class ReactionDecisionHistory:
         snapshot: Snapshot,
         selected: dict[str, Any] | None,
     ) -> Snapshot:
-        window_field = _reaction_window_field(snapshot)
+        window_field = reaction_window_field(snapshot)
         reaction_window = snapshot.get(window_field) if window_field else None
         if not isinstance(reaction_window, dict):
             return snapshot
@@ -206,7 +217,7 @@ class ReactionDecisionHistory:
         phase = str(snapshot.get("phase") or "")
         if phase not in ("reaction_window", "kan_reaction_window"):
             return None
-        window_field = _reaction_window_field(snapshot)
+        window_field = reaction_window_field(snapshot)
         reaction_window = snapshot.get(window_field) if window_field else None
         if not isinstance(reaction_window, dict):
             return None

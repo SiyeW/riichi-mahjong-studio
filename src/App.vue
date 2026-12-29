@@ -182,10 +182,7 @@
         <div
           ref="tableStageEl"
           class="table-stage"
-          :class="[
-            { 'tile-artwork-pending': !tileArtworkReady },
-            `table-position-${tablePosition}`,
-          ]"
+          :class="{ 'tile-artwork-pending': !tileArtworkReady }"
           :aria-busy="!tileArtworkReady"
           @wheel.prevent="onTableWheel"
           @contextmenu.prevent="onTableContextMenu"
@@ -290,14 +287,14 @@
                               :class="['tileImg', item.tileClass, { 'history-jump-target': canJumpToHistoricalNode(meldNodeId(southView.seat, southView.melds.length - 1 - mi)) }]"
                               :src="item.isBack ? tileImageSrc('?') : tileImageSrc(item.tile)"
                               :alt="tileFaceLabel(item.tile)"
-                              v-ui-tooltip="historicalJumpTitle(meldNodeId(southView.seat, southView.melds.length - 1 - mi), item.isKakan ? t('history.ponTile') : t('history.meld'))"
+                              v-ui-tooltip="historicalJumpTitle(meldNodeId(southView.seat, southView.melds.length - 1 - mi), item.stackedTile ? t('history.ponTile') : t('history.meld'))"
                               @dblclick.stop="jumpToHistoricalNode(meldNodeId(southView.seat, southView.melds.length - 1 - mi))"
                             />
                             <img
-                              v-if="item.isKakan"
+                              v-if="item.stackedTile"
                               :class="['tileImg', item.tileClass, 'kakan-stack', { 'history-jump-target': canJumpToHistoricalNode(meldNodeId(southView.seat, southView.melds.length - 1 - mi, 'kakan')) }]"
-                              :src="item.isBack ? tileImageSrc('?') : tileImageSrc(item.tile)"
-                              :alt="tileFaceLabel(item.tile)"
+                              :src="tileImageSrc(item.stackedTile)"
+                              :alt="tileFaceLabel(item.stackedTile)"
                               v-ui-tooltip="historicalJumpTitle(meldNodeId(southView.seat, southView.melds.length - 1 - mi, 'kakan'), t('history.kakanTile'))"
                               @dblclick.stop="jumpToHistoricalNode(meldNodeId(southView.seat, southView.melds.length - 1 - mi, 'kakan'))"
                             />
@@ -776,7 +773,6 @@ const {
   resetPerceptualSurfaceTuning,
   shantenColors,
   uiScale,
-  tablePosition,
   mistakeThresholdDisplay,
   uiScaleOptions,
   showSettingsPanel,
