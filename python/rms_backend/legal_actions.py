@@ -2,7 +2,7 @@ import copy
 from itertools import combinations, product
 
 from . import snapshot_state
-from .rule_kernel import get_valid_riichi_discards, wall_remaining
+from .rule_kernel import get_valid_riichi_discards, has_kan_capacity, wall_remaining
 from .seat import normalize_seat
 from .service_helpers import (
     actor_just_drew,
@@ -285,7 +285,7 @@ def build_legal_actions(
 
 def get_legal_kan_actions(snapshot, actor):
     snapshot_state.sync(snapshot)
-    if not actor_just_drew(snapshot, actor):
+    if not actor_just_drew(snapshot, actor) or not has_kan_capacity(snapshot):
         return []
     hand = list(snapshot.get("hands", [[], [], [], []])[actor])
     melds = list(snapshot.get("melds", [[], [], [], []])[actor])
@@ -417,10 +417,8 @@ def build_reaction_candidates(snapshot, actor, *, can_resolve_hora_reaction):
             and not snapshot["riichiAccepted"][actor]):
         hand = snapshot["hands"][actor]
         matching = [tile for tile in hand if normalize_tile_family(tile) == normalize_tile_family(called_tile)]
-        kans = sum(meld.get("type") in ("daiminkan", "ankan", "kakan")
-                   for melds in snapshot["melds"] for meld in melds)
         for kind, label, count in (("pon", "Pon", 2), ("daiminkan", "Kan", 3)):
-            if kind == "daiminkan" and kans >= 4:
+            if len(matching) < count or (kind == "daiminkan" and not has_kan_capacity(snapshot)):
                 continue
             for consumed in _unique_consumed_combinations(matching, count):
                 action = {

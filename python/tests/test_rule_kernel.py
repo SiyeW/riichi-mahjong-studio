@@ -1,6 +1,8 @@
 import unittest
 
 from rms_backend import rule_kernel
+from rms_backend.hora_calculation import compute_hora_result
+from rms_backend.legal_actions import get_legal_kan_actions
 
 
 def make_snapshot(initial_hand, actions, **overrides):
@@ -35,6 +37,37 @@ def make_snapshot(initial_hand, actions, **overrides):
 
 
 class RuleKernelTests(unittest.TestCase):
+    def test_added_kan_has_one_red_five_regardless_of_which_tile_was_called(self):
+        hand = ["2p", "3p", "4p", "6s", "7s", "8s", "P", "P", "P", "N"]
+        discard = {"type": "dahai", "actor": 1, "pai": "N"}
+        for called, added in (("5m", "5mr"), ("5mr", "5m")):
+            for imported in (False, True):
+                with self.subTest(called=called, imported=imported):
+                    meld = {"type": "kakan", "from": 3, "consumed": ["5m", "5m", called],
+                            "pai": added if imported else called}
+                    if not imported:
+                        meld["kakan"] = added
+                    snapshot = make_snapshot(
+                        hand, [discard], dealer=1, hands=[hand, [], [], []],
+                        phase="reaction_window", pendingDiscard=discard, melds=[[meld], [], [], []],
+                    )
+                    self.assertTrue(rule_kernel.can_declare_ron(snapshot, 0))
+                    result = compute_hora_result(snapshot, 0, 1, "N", False)
+                    self.assertEqual((result["han"], result["fu"]), (2, 40))
+                    self.assertEqual(result["deltas"], [2600, -2600, 0, 0])
+
+    def test_self_kan_choices_stop_at_last_draw_or_after_four_kans(self):
+        hand = ["1m"] * 4 + ["5mr", "2s", "3s", "4s", "P", "P", "P"]
+        pon = {"type": "pon", "pai": "5m", "consumed": ["5m", "5m"]}
+        for remaining, count, expected in ((1, 3, ["ankan", "kakan"]), (0, 0, []), (1, 4, [])):
+            with self.subTest(remaining=remaining, count=count):
+                kans = [{"type": "ankan", "consumed": [tile] * 4} for tile in ("E", "S", "W", "N")[:count]]
+                snapshot = make_snapshot(
+                    hand[:-1], [{"type": "tsumo", "actor": 0, "pai": "P"}],
+                    hands=[hand, [], [], []], melds=[[pon], kans, [], []], drawIndex=122 - remaining,
+                )
+                self.assertEqual([a["type"] for a in get_legal_kan_actions(snapshot, 0)], expected)
+
     def test_tsumo_frame_reports_shanten_and_riichi_discards(self):
         hand = [
             "1m", "2m", "3m", "4m", "5m", "6m", "7m",

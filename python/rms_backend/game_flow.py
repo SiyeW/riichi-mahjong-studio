@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from . import snapshot_state
 from .hora_calculation import compute_hora_result
+from .reaction_decision_history import get_active_reaction_window, reaction_window_field
 from .rule_kernel import can_ankan, can_declare_riichi, can_declare_tsumo
 from .service_helpers import actor_just_drew
 
@@ -164,7 +165,10 @@ class GameFlow:
 
     def create_tsumo_node(self, game, parent_snapshot, actor, source="wall"):
         """Create a TSUMO child node: draw a tile for the actor, transitioning to discard phase."""
-        next_snapshot = copy.deepcopy(parent_snapshot)
+        self._draw_and_commit(game, copy.deepcopy(parent_snapshot), actor, source)
+
+    def _draw_and_commit(self, game, next_snapshot, actor, source):
+        """Draw into an owned snapshot. Sorting the hand loses the draw's position."""
         drawn_tile = self.round_actions.draw_tile(next_snapshot, actor, source=source)
         next_snapshot["pendingRinshanDraw"] = False
         next_snapshot["phase"] = "discard"
@@ -183,147 +187,41 @@ class GameFlow:
         self.dependencies.promote_mainline(game, child_id)
 
     def advance_reaction_window(self, game, snapshot):
-        """Resolve reaction window by creating child nodes for the resolved action.
-
-        The parent (DAHAI) node's snapshot is NOT mutated. Child nodes capture
-        the post-reaction state.
-
-        Riichi acceptance (reach_accepted) is handled while applying the reaction.
-        Rule timing: before the next draw (none) or before the meld.
-        (pon/chi/daiminkan). Hora (ron) does NOT accept riichi.
-        """
+        """Resolve other seats' choices before committing the action or next draw."""
         switched = self.dependencies.apply_pending_seat_switch(snapshot)
         window = self.round_actions.prepare_reactions(snapshot, refresh=bool(switched))
         if self.dependencies.controlled_seat_has_pending_action(snapshot):
             return
 
-        selected = window["selected"]
-        resolution_snapshot = self.dependencies.materialize_automatic_reaction_decisions(game, snapshot, selected)
-        next_snapshot = copy.deepcopy(resolution_snapshot)
-        selected = next_snapshot["reactionWindow"]["selected"]
+        resolution = self.dependencies.materialize_automatic_reaction_decisions(game, snapshot, window["selected"])
+        next_snapshot = copy.deepcopy(resolution)
+        selected = get_active_reaction_window(next_snapshot)["selected"]
         response = selected["response"]
-        action_type = response.get("type", "none")
-
-        # Applying the reaction already resolves any pending riichi acceptance.
         self.round_actions.apply_reaction_action(next_snapshot, selected)
 
+        exhausted = False
+        if next_snapshot["phase"] != "game_end" and response.get("type") == "none":
+            actor = next_snapshot["currentActor"]
+            if next_snapshot.get("pendingRinshanDraw"):
+                self._draw_and_commit(game, next_snapshot, actor, "rinshan")
+                return
+            if self.round_progression.has_wall_draw_available(next_snapshot):
+                self._draw_and_commit(game, next_snapshot, actor, "wall")
+                return
+            self.round_progression.mark_exhaustive_ryukyoku(next_snapshot)
+            exhausted = True
+
         if next_snapshot["phase"] == "game_end":
-            last = next_snapshot.get("lastAction") or {}
-            if last.get("type") == "ryukyoku":
+            last = next_snapshot["lastAction"]
+            if last["type"] == "ryukyoku":
                 action = {
                     "type": "ryukyoku",
-                    "actor": last.get("actor", selected["seat"]),
+                    "actor": last["actor"],
                     "reason": last.get("reason"),
                     "reasonLabel": last.get("reasonLabel"),
                 }
             else:
-                # Hora (ron) – riichi is NOT accepted when the declaration tile is
-                # ron'd, so no reach_accepted node is created and no bet is collected.
-                action = {
-                    "type": "hora",
-                    "actor": last.get("actor", selected["seat"]),
-                    "target": last.get("target"),
-                    "pai": last.get("pai"),
-                }
-            parent_id = game["currentNodeId"]
-            child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-            self.dependencies.attach_mainline(parent_id, child_id)
-            game["currentNodeId"] = child_id
-            self.dependencies.promote_mainline(game, child_id)
-            return
-
-        if action_type == "none":
-            actor = next_snapshot["currentActor"]
-            if len(next_snapshot["hands"][actor]) % 3 != 2:
-                if not self.round_progression.has_wall_draw_available(next_snapshot):
-                    self.round_progression.mark_exhaustive_ryukyoku(next_snapshot)
-                    last = next_snapshot.get("lastAction") or {}
-                    action = {
-                        "type": "ryukyoku",
-                        "actor": next_snapshot.get("dealer", 0),
-                        "reason": last.get("reason"),
-                        "reasonLabel": last.get("reasonLabel"),
-                    }
-                    parent_id = game["currentNodeId"]
-                    child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-                    self.dependencies.attach_mainline(parent_id, child_id)
-                    game["currentNodeId"] = child_id
-                    self.dependencies.promote_mainline(game, child_id)
-                    self.round_progression.advance_terminal_round(game)
-                    return
-                self.round_actions.draw_one(next_snapshot, actor)
-            action = {
-                "type": "tsumo",
-                "actor": actor,
-                "pai": next_snapshot["hands"][actor][-1] if next_snapshot["hands"][actor] else "",
-            }
-        else:
-            # pon, chi, daiminkan
-            action = copy.deepcopy(response)
-            parent_id = game["currentNodeId"]
-            child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-            self.dependencies.attach_mainline(parent_id, child_id)
-            game["currentNodeId"] = child_id
-            self.dependencies.promote_mainline(game, child_id)
-            return
-
-        parent_id = game["currentNodeId"]
-        child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-        self.dependencies.attach_mainline(parent_id, child_id)
-        game["currentNodeId"] = child_id
-        self.dependencies.promote_mainline(game, child_id)
-
-    def advance_kan_reaction_window(self, game, snapshot):
-        """Resolve kan reaction window by creating a child node."""
-        switched = self.dependencies.apply_pending_seat_switch(snapshot)
-        window = self.round_actions.prepare_reactions(snapshot, refresh=bool(switched))
-        if self.dependencies.controlled_seat_has_pending_action(snapshot):
-            return
-
-        selected = window["selected"]
-        resolution_snapshot = self.dependencies.materialize_automatic_reaction_decisions(game, snapshot, selected)
-        next_snapshot = copy.deepcopy(resolution_snapshot)
-        selected = next_snapshot["kanReactionWindow"]["selected"]
-        response = selected["response"]
-        action_type = response.get("type", "none")
-
-        self.round_actions.apply_reaction_action(next_snapshot, selected)
-
-        if next_snapshot["phase"] == "game_end":
-            last = next_snapshot.get("lastAction") or {}
-            if last.get("type") == "ryukyoku":
-                action = {
-                    "type": "ryukyoku",
-                    "actor": last.get("actor", selected["seat"]),
-                    "reason": last.get("reason"),
-                    "reasonLabel": last.get("reasonLabel"),
-                }
-            else:
-                action = {
-                    "type": "hora",
-                    "actor": last.get("actor", selected["seat"]),
-                    "target": last.get("target"),
-                    "pai": last.get("pai"),
-                }
-            parent_id = game["currentNodeId"]
-            child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-            self.dependencies.attach_mainline(parent_id, child_id)
-            game["currentNodeId"] = child_id
-            self.dependencies.promote_mainline(game, child_id)
-            return
-
-        if action_type == "none":
-            actor = next_snapshot["currentActor"]
-            self.round_actions.draw_tile(next_snapshot, actor, source="rinshan")
-            next_snapshot["pendingRinshanDraw"] = False
-            next_snapshot["phase"] = "discard"
-            snapshot_state.persist(next_snapshot)
-            action = {
-                "type": "tsumo",
-                "actor": actor,
-                "pai": next_snapshot["hands"][actor][-1],
-                "source": "rinshan",
-            }
+                action = {key: last[key] for key in ("type", "actor", "target", "pai")}
         else:
             action = copy.deepcopy(response)
 
@@ -332,6 +230,8 @@ class GameFlow:
         self.dependencies.attach_mainline(parent_id, child_id)
         game["currentNodeId"] = child_id
         self.dependencies.promote_mainline(game, child_id)
+        if exhausted:
+            self.round_progression.advance_terminal_round(game)
 
     def process_ai_discard(self, game, snapshot, actor):
         """Compute AI discard action and create the appropriate child node."""
@@ -647,12 +547,8 @@ class GameFlow:
             self.create_tsumo_node(game, current_snapshot, actor, source="rinshan")
             return
 
-        if current_snapshot["phase"] == "reaction_window":
+        if reaction_window_field(current_snapshot):
             self.advance_reaction_window(game, current_snapshot)
-            return
-
-        if current_snapshot["phase"] == "kan_reaction_window":
-            self.advance_kan_reaction_window(game, current_snapshot)
             return
 
         self.dependencies.apply_pending_seat_switch(current_snapshot)

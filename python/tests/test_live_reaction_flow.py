@@ -136,6 +136,21 @@ class LiveReactionFlowTests(unittest.TestCase):
         self.assertNotIn("5mr", snapshot["hands"][1])
         self.assertIn("5m", snapshot["hands"][1])
 
+    def test_rinshan_win_survives_the_delayed_indicator_reveal(self):
+        snapshot = current(service.create_empty_game(42))["snapshot"]
+        snapshot["hands"][0] = ["2p", "3p", "4p", "6s", "7s", "8s", "1p", "2p", "3p", "N", "N"]
+        snapshot["melds"][0] = [{"type": "kakan", "actor": 0, "from": 3, "pai": "5m",
+                                 "consumed": ["5m"] * 3, "kakan": "5mr"}]
+        snapshot["actionHistory"] = [{"type": "tsumo", "actor": 0, "pai": "N", "source": "rinshan"}]
+        snapshot["doraIndicators"] = ["9m"]
+        snapshot["doraIndicatorStack"] = ["9m", "9m"]
+        service.ROUND_PROGRESSION.queue_dora_reveal(snapshot, after_action=True)
+        snapshot_state.persist(snapshot)
+        result, _ = service.REVIEW_SESSION.create_special_snapshot(snapshot, "hora", "tsumo")
+        self.assertEqual(result["doraIndicators"], ["9m", "9m"])
+        self.assertIn("Rinshan Kaihou", result["lastAction"]["yaku"])
+        self.assertEqual(result["lastAction"]["han"], 2)
+
     def test_chankan_uses_added_tile_and_stops_before_rinshan(self):
         hand = ["1m", "3m", "4p", "5p", "6p", "7s", "8s", "9s", "E", "E", "E", "S", "S"]
         game = game_with_hands(10, [["2m"] * 3, hand, [], ["2m"]])
@@ -149,17 +164,17 @@ class LiveReactionFlowTests(unittest.TestCase):
 
         discard(0, position["lastAction"]["pai"])
         for actor in (1, 2):
-            tile = rules.draw_one(position, actor)
+            tile = rules.draw_tile(position, actor)
             discard(actor, tile)
-        rules.draw_one(position, 3)
+        rules.draw_tile(position, 3)
         rules.apply_discard(position, 3, "2m")
         pon = next(a for a in rules.reaction_candidates(position, 0) if a["type"] == "pon")
         rules.apply_reaction_action(position, {"response": pon})
         discard(0, next(tile for tile in position["hands"][0] if tile != "2m"))
         for actor in (1, 2, 3):
-            tile = rules.draw_one(position, actor)
+            tile = rules.draw_tile(position, actor)
             discard(actor, tile)
-        rules.draw_one(position, 0)
+        rules.draw_tile(position, 0)
         rules.apply_self_kan_action(position, {"type": "kakan", "actor": 0, "pai": "2m"})
         self.assertIsNone(position["kanReactionWindow"])
         self.assertFalse(self.requests)
@@ -261,6 +276,9 @@ class LiveReactionFlowTests(unittest.TestCase):
         window = service.ROUND_ACTIONS.evaluate_reactions(position)
         self.assertEqual(window["selected"]["response"]["type"], "none")
         self.assertFalse(self.requests)
+        service.GAME_FLOW.advance(game)
+        self.assertEqual(current(game)["action"]["type"], "round_result")
+        self.assertEqual(current(game)["action"]["result"]["eventType"], "ryukyoku")
 
     def test_display_only_replay_window_does_not_stop_live_preparation(self):
         game = service.create_empty_game(1)

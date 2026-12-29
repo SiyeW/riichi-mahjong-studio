@@ -10,7 +10,8 @@ import type { MahjongPresentationLabels } from './useMahjongPresentationLabels'
 import type { StudioSettings } from './contracts/settings'
 import type { GameAction, GameTreeNode, GameView } from './contracts/game'
 import type { StudioStatus } from './contracts/runtime'
-import { normalizeTileFamily, toRedFiveDisplayTile } from './tileNotation.ts'
+import { normalizeTileFamily } from './tileNotation.ts'
+import { meldTiles } from './tiles/meldTiles.ts'
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
 type DiscardEntry = NonNullable<GameView['analysis']>['discardEntries'][number]
@@ -288,21 +289,18 @@ export function useTablePresentation(options: {
   }
 
   function meldDisplayTiles(meld: Record<string, unknown>, actor: number): MeldDisplayTile[] {
-    const consumed: string[] = Array.isArray(meld.consumed) ? meld.consumed.map((tile) => String(tile)) : []
-    const pai = typeof meld.pai === 'string' ? meld.pai : ''
+    const { held: consumed, called: pai, added: stackedTile } = meldTiles(meld, actor, gameView.table?.actionHistory)
     const type = typeof meld.type === 'string' ? meld.type : ''
     const sourceSeat = meld.from ?? meld.target
     const fromSeat = sourceSeat === undefined ? undefined : Number(sourceSeat)
 
     if (type === 'ankan') {
-      return consumed.map((tile, i) => {
-        const isOuter = i === 0 || i === 3
-        let displayTile = tile
-        if (!isOuter && (tile === '5m' || tile === '5p' || tile === '5s')) {
-          displayTile = toRedFiveDisplayTile(tile)
-        }
-        return { tile: displayTile, isBack: isOuter, tileClass: '' }
-      })
+      // Show the actual red five between the two backs, never invent one.
+      const red = consumed.findIndex(tile => tile !== normalizeTileFamily(tile))
+      if ((red === 0 || red === 3) && consumed.length === 4) {
+        [consumed[1], consumed[red]] = [consumed[red]!, consumed[1]!]
+      }
+      return consumed.map((tile, i) => ({ tile, isBack: i === 0 || i === 3, tileClass: '' }))
     }
     if (type === 'daiminkan') {
       const fromKan = fromSeat !== undefined ? (fromSeat - actor + 4) % 4 : -1
@@ -341,31 +339,10 @@ export function useTablePresentation(options: {
       return ordered.map((tile, i) => ({ tile, isBack: false, tileClass: i === rotateIndex ? 'rotate' : '' }))
     }
     if (type === 'pon' || type === 'kakan') {
-      let calledTile = pai
-      let stackedTile: string | undefined
-      if (type === 'kakan') {
-        if (typeof meld.kakan === 'string' && meld.kakan) {
-          stackedTile = meld.kakan
-        } else {
-          // Imported snapshots may store the kakan event's pai (the added
-          // tile) in the meld. Recover the original called tile from its pon.
-          stackedTile = pai
-          const pon = gameView.table?.actionHistory?.find(action =>
-            action.type === 'pon' && Number(action.actor) === actor
-            && normalizeTileFamily(action.pai) === normalizeTileFamily(pai))
-          calledTile = typeof pon?.pai === 'string' ? pon.pai : consumed.at(-1) || pai
-        }
-        if (consumed.length === 3) {
-          // Settled kans include the called tile in consumed; a pending pon
-          // still holds just the two tiles supplied from the player's hand.
-          const calledIndex = consumed.lastIndexOf(calledTile)
-          consumed.splice(calledIndex < 0 ? 2 : calledIndex, 1)
-        }
-      }
       const fromPon = fromSeat !== undefined ? (fromSeat - actor + 4) % 4 : -1
       const rotateIndex = fromPon === 3 ? 0 : fromPon === 2 ? 1 : 2
       const ordered = [consumed[0], consumed[1]]
-      ordered.splice(rotateIndex, 0, calledTile)
+      ordered.splice(rotateIndex, 0, pai)
       return ordered.filter(Boolean).map((tile, i) => ({
         tile,
         isBack: false,

@@ -110,6 +110,8 @@ class ReactionDecisionNodeTests(unittest.TestCase):
         self.assertTrue(pass_node["isDecision"])
         self.assertEqual(draw_node["action"]["type"], "tsumo")
         self.assertEqual(draw_node["action"]["actor"], 1)
+        self.assertEqual(draw_node["action"]["pai"], draw_node["snapshot"]["lastAction"]["pai"])
+        self.assertEqual(draw_node["snapshot"]["phase"], "discard")
         self.assertFalse(draw_node["isDecision"])
         self.assertEqual(
             service.build_legal_actions(pass_node["snapshot"], controlled_seat=1),
@@ -309,7 +311,7 @@ class ReactionDecisionNodeTests(unittest.TestCase):
             mock.patch.object(service.ROUND_ACTIONS, "can_resolve_hora_reaction", return_value=True),
             mock.patch.object(service.ROUND_ACTIONS, "finalize_kakan_resolution", side_effect=finish_kakan),
         ):
-            service.GAME_FLOW.advance_kan_reaction_window(game, snapshot)
+            service.GAME_FLOW.advance(game)
 
         pass_id = game["nodes"][root_id]["mainChildId"]
         draw_id = game["nodes"][pass_id]["mainChildId"]
@@ -318,6 +320,7 @@ class ReactionDecisionNodeTests(unittest.TestCase):
         self.assertEqual(game["nodes"][pass_id]["action"]["actor"], 1)
         self.assertEqual(game["nodes"][draw_id]["action"]["type"], "tsumo")
         self.assertEqual(game["nodes"][draw_id]["action"]["actor"], 0)
+        self.assertEqual(game["nodes"][draw_id]["action"]["pai"], snapshot["rinshanWall"][0])
         self.assertFalse(game["nodes"][draw_id]["isDecision"])
 
     def test_riichi_ankan_skip_is_recorded_before_forced_discard(self):
@@ -371,7 +374,7 @@ class ReactionDecisionNodeTests(unittest.TestCase):
             snapshot,
             snapshot["reactionWindow"]["selected"],
         )
-        service.ROUND_ACTIONS.draw_one(snapshot, 1)
+        service.ROUND_ACTIONS.draw_tile(snapshot, 1)
         snapshot["phase"] = "discard"
         child_id = service.TREE_EDITS.create_node(
             game,
@@ -498,7 +501,7 @@ class ReactionDecisionNodeTests(unittest.TestCase):
             snapshot,
             snapshot["reactionWindow"]["selected"],
         )
-        service.ROUND_ACTIONS.draw_one(snapshot, 1)
+        service.ROUND_ACTIONS.draw_tile(snapshot, 1)
         snapshot["phase"] = "discard"
         child_id = service.TREE_EDITS.create_node(
             game,

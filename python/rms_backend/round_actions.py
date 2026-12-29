@@ -12,7 +12,6 @@ from .hora_calculation import compute_hora_result
 from .reaction_decision_history import get_active_reaction_window, reaction_window_field, reaction_window_prepared
 from .rule_kernel import can_declare_ron
 from .service_helpers import (
-    get_reaction_hand_consumed,
     get_pon_tiles,
     normalize_tile_family,
     resolve_reaction_hand_consumed,
@@ -33,11 +32,6 @@ class RoundActions:
     def __init__(self, round_progression: Any, dependencies: RoundActionDependencies) -> None:
         self.round_progression = round_progression
         self.dependencies = dependencies
-
-    def draw_one(self, snapshot, seat):
-        snapshot_state.sync(snapshot)
-        return self.draw_tile(snapshot, seat, source="wall")
-
 
     def draw_tile(self, snapshot, seat, source="wall"):
         snapshot_state.sync(snapshot)
@@ -554,7 +548,6 @@ class RoundActions:
                 raise ValueError(f"Riichi player cannot {action_type}.")
             self.round_progression.clear_all_ippatsu(snapshot)
             actor = response["actor"]
-            consumed = get_reaction_hand_consumed(response, discard["pai"], normalize_tile_family)
             resolved_consumed = resolve_reaction_hand_consumed(snapshot["hands"][actor], response, discard["pai"], normalize_tile_family)
             self.remove_consumed_tiles(snapshot, actor, resolved_consumed)
             response = copy.deepcopy(response)

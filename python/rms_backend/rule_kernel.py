@@ -300,13 +300,18 @@ def can_declare_ron(snapshot: dict[str, Any], seat: int, state: RuleState | None
         return False
 
 
-def get_ankan_candidates(snapshot: dict[str, Any], seat: int, state: RuleState | None = None) -> list[str]:
-    seat = int(seat)
-    if not _is_own_draw(snapshot, seat) or wall_remaining(snapshot) == 0:
-        return []
+def has_kan_capacity(snapshot: dict[str, Any]) -> bool:
+    """All kan types require a live wall tile and one of the four kan slots."""
+    if wall_remaining(snapshot) == 0:
+        return False
     melds = snapshot.get("melds") or [[], [], [], []]
     kans = sum(meld.get("type") in ("daiminkan", "ankan", "kakan") for group in melds for meld in group)
-    if kans >= 4:
+    return kans < 4
+
+
+def get_ankan_candidates(snapshot: dict[str, Any], seat: int, state: RuleState | None = None) -> list[str]:
+    seat = int(seat)
+    if not _is_own_draw(snapshot, seat) or not has_kan_capacity(snapshot):
         return []
     hand = list(_coerce_state(snapshot, seat, state).hand)
     counts = _hand34(hand)

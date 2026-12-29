@@ -89,12 +89,13 @@ def build_meld_objects(
         meld_type = meld.get("type")
         if meld_type not in ("chi", "pon", "daiminkan", "ankan", "kakan"):
             continue
-        consumed = [str(tile) for tile in meld.get("consumed", [])]
-        called = str(meld.get("pai") or "")
-        if meld_type == "ankan":
-            tile_order = consumed[:]
-        else:
-            tile_order = consumed + ([called] if called else [])
+        tile_order = [str(tile) for tile in meld.get("consumed", [])]
+        # A settled added kan already includes the original called tile in
+        # consumed. Live melds keep the fourth tile in kakan; MJAI uses pai.
+        extra = meld.get("kakan") if meld_type == "kakan" else None
+        extra = extra or meld.get("pai")
+        if meld_type != "ankan" and extra:
+            tile_order.append(str(extra))
         if meld_type == "chi":
             tile_order = sorted(
                 tile_order,
@@ -167,22 +168,8 @@ def compute_hora_result(
         )
         if matching_index == -1:
             raise ValueError("Tsumo settlement could not find the winning tile in hand.")
-        allocator = Tile136Allocator()
-        melds = build_meld_objects(snapshot, actor, allocator)
-        tiles = build_hand_tiles(snapshot, actor, allocator)
-        win_tile_136 = next(
-            (
-                tile_136
-                for tile_136 in tiles
-                if tile_136 // 4
-                == TILE_BASE_136[normalize_tile_for_mjai(win_tile)] // 4
-            ),
-            None,
-        )
-        if win_tile_136 is None:
-            raise ValueError(
-                "Tsumo settlement could not resolve a winning tile in 136 format."
-            )
+        tiles = hand_tiles
+        win_tile_136 = hand_tiles[matching_index]
     else:
         win_tile_136 = allocator.alloc(win_tile)
         tiles = hand_tiles + [win_tile_136]
@@ -193,13 +180,12 @@ def compute_hora_result(
         allocator.alloc(tile) for tile in collect_ura_indicators(snapshot)
     ]
 
-    last_action = (snapshot.get("actionHistory") or [{}])[-1]
-    last_draw_source = (
-        str(last_action.get("source") or "wall")
-        if last_action.get("type") == "tsumo"
-        else "wall"
+    # Revealing pending indicators at settlement does not change the winning action.
+    last_action = next(
+        (event for event in reversed(snapshot.get("actionHistory") or []) if event.get("type") != "dora"),
+        {},
     )
-    is_rinshan = is_tsumo and last_draw_source == "rinshan"
+    is_rinshan = is_tsumo and last_action.get("type") == "tsumo" and last_action.get("source") == "rinshan"
     is_chankan = (not is_tsumo) and last_action.get("type") == "kakan"
     live_wall_empty = int(snapshot.get("drawIndex", 0)) >= len(
         snapshot.get("wall", [])

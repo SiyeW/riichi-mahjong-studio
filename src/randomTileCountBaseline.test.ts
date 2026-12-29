@@ -66,6 +66,30 @@ test('called tiles already present in rivers are not counted twice', () => {
   assert.ok(Math.abs(remainingGreenDragons - 1) < 1e-12)
 })
 
+test('a pending or settled added kan exposes exactly four tiles, including the red five', () => {
+  for (const [called, added] of [['5s', '5sr'], ['5sr', '5s']] as const) {
+    const pon = { type: 'pon', actor: 1, pai: called, consumed: ['5s', '5s'] }
+    const consumed = [called, ...pon.consumed]
+    const pendingKan = { actor: 1, source: 'kakan', pai: added }
+    for (const state of [
+      { meld: pon, pendingKan },
+      { meld: { ...pon, type: 'kakan', kakan: added, consumed } },
+      { meld: { type: 'kakan', actor: 1, pai: added, consumed } },
+    ]) {
+      const baseline = buildRandomTileCountBaseline(tableFixture({
+        rivers: [[called], [], [], []], melds: [[], [state.meld], [], []],
+        actionHistory: [pon], pendingKan: state.pendingKan,
+      }), 0)
+      assert.ok(baseline)
+      for (const seat of [1, 2, 3, null]) {
+        for (const tile of ['5s', '5sr']) {
+          assert.equal(randomBaselinePrediction(baseline, tile, seat).scalarValue, 0)
+        }
+      }
+    }
+  }
+})
+
 test('a discard becomes public before it is committed to the river', () => {
   const withoutPending = buildRandomTileCountBaseline(tableFixture(), 0)
   const withPending = buildRandomTileCountBaseline(tableFixture({

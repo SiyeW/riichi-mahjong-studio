@@ -61,6 +61,21 @@ export async function checkAddedKanDisplay(page) {
     await checkGeometry(2, [0, 1])
     await show('legacy', true)
     await checkGeometry(2, [0, 1])
+    for (const redIndex of [-1, 0, 1, 2, 3]) {
+      await page.evaluate(redIndex => {
+        const consumed = Array.from({ length: 4 }, (_, i) => i === redIndex ? '5pr' : '5p')
+        const { gameView } = window.analysisCheck.vm
+        const melds = [...gameView.table.melds]
+        melds[2] = [{ type: 'ankan', actor: 2, consumed }]
+        gameView.table = { ...gameView.table, melds }
+      }, redIndex)
+      const faces = await page.locator('.hand-calls-p2 img').evaluateAll(images =>
+        images.map(image => image.getAttribute('src')))
+      assert.equal(faces.length, 4)
+      assert.equal(faces[0], faces[3])
+      assert.ok(!faces.slice(1, 3).includes(faces[0]))
+      assert.equal(faces[1] === faces[2], redIndex < 0, 'only an actual red five changes one visible face')
+    }
   } finally {
     await page.evaluate(baseline => {
       const { vm } = window.analysisCheck
