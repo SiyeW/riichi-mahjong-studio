@@ -1,6 +1,6 @@
 {
   "name": "riichi-mahjong-studio",
-  "version": "1.0.0-dev.2",
+  "version": "1.0.0-dev.3",
   "private": true,
   "author": "SiyeWu",
   "description": "Desktop application for reviewing riichi mahjong game records and practicing against engines.",
