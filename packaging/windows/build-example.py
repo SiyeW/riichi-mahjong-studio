@@ -27,7 +27,7 @@ def build_example():
                 context = cache_key_context(key)
                 if not context or context['kind'] != kind:
                     raise ValueError(f'Unexpected example cache key: {key}')
-                encoded = codec.run('encode', dict(namespace='example', kind=kind,
+                encoded = codec.run('encode', dict(namespace='example', kind=kind, exportOnly=True,
                                                    seat=context['seat'], result=result))
                 codec.finish(True)
                 schemas.extend(encoded['schemas'])

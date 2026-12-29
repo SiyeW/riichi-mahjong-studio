@@ -3,16 +3,31 @@
 from .legacy_codec import EncodedJsonValue, _BYTE_BITS, _unpack_parts, raw_json_items
 
 
+def _plain_json(value):
+    """Exact types only: dict subclasses may own deferred arrays or file handles."""
+    if type(value) is dict:
+        return all(type(k) is str and _plain_json(v) for k, v in value.items())
+    if type(value) is list:
+        return all(map(_plain_json, value))
+    return value is None or type(value) in (str, bool, int, float)
+
+
 def result_packet(value):
     """Run outside the game lock. No deferred arrays are resolved in the parent."""
+    if _plain_json(value):
+        return ('plain', value)
     # Import lazily: the worker's primitive decoder does not need file owners.
     from .legacy_blocks import BlockResult
-    if isinstance(value, BlockResult):
+    return _fragment_packet(value, BlockResult)
+
+
+def _fragment_packet(value, block_type):
+    if isinstance(value, block_type):
         original = ('v1', value.entry.source.read_block(value.entry.descriptor),
                     value.entry.descriptor['fields'])
         if value.pristine():
             return original
-        changed = [(key, result_packet(child)) for key, child in raw_json_items(value)
+        changed = [(key, _fragment_packet(child, block_type)) for key, child in raw_json_items(value)
                    if key not in value._original or child is not value._original[key]]
         return ('v1-patch', original, changed, [key for key in value._original if key not in value])
     if isinstance(value, EncodedJsonValue):
@@ -22,11 +37,11 @@ def result_packet(value):
                 source.numbers[value.number * 8:(value.number + value.nonzero) * 8],
                 source.zeros[first:end], value.ordinal % 8, value.count)
     if isinstance(value, dict):
-        return ('object', [(key, result_packet(child)) for key, child in raw_json_items(value)])
+        return ('object', [(key, _fragment_packet(child, block_type)) for key, child in raw_json_items(value)])
     if isinstance(value, (list, tuple)):
         if all(child is None or type(child) in (str, bool, int, float) for child in value):
             return ('plain', value)  # Do not wrap every model probability in a tuple.
-        return ('array', [result_packet(child) for child in value])
+        return ('array', [_fragment_packet(child, block_type) for child in value])
     if value is None or type(value) in (str, bool, int, float):
         return ('scalar', value)
     raise ValueError('Unsupported record analysis input.')

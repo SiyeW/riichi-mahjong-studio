@@ -372,13 +372,17 @@ class AnalysisBodyCodec:
             self._ids[encoded] = index
 
     def encode(self, result, *, kind='opponent', seat=None):
+        return self.encode_with_value(result, kind=kind, seat=seat)[0]
+
+    def encode_with_value(self, result, *, kind='opponent', seat=None):
+        """Return the body and the normalized value already built for precision checks."""
         if not isinstance(result, dict):
             raise ValueError('Analysis result must be an object.')
         if kind != 'opponent' or not isinstance(result.get('outputs'), dict):
             data = json_bytes(result)
             if len(data) > RESULT_LIMIT - 9:
                 raise ValueError('Analysis body exceeds its size limit.')
-            return b'\0' + U64.pack(len(data)) + data
+            return b'\0' + U64.pack(len(data)) + data, load_json(data)
 
         facts = dict(result)
         project = None
@@ -439,10 +443,11 @@ class AnalysisBodyCodec:
         if project is not None:
             # A disagreeing legacy projection remains lossless, not overwritten.
             try:
-                if _projection(restored['outputs'], project) != projection_before:
-                    return self.encode(result, kind=kind, seat=None)
+                restored['predictions'] = _projection(restored['outputs'], project)
+                if restored['predictions'] != projection_before:
+                    return self.encode_with_value(result, kind=kind, seat=None)
             except (RuntimeError, ValueError, KeyError, TypeError):
-                return self.encode(result, kind=kind, seat=None)
+                return self.encode_with_value(result, kind=kind, seat=None)
         coordinates, codes, escapes = bytearray(), [], bytearray()
         previous = -1
         for index, (code, extra, _) in enumerate(probabilities):
@@ -456,7 +461,7 @@ class AnalysisBodyCodec:
                 + escapes + final_scalars + final_opaque)
         if len(data) > RESULT_LIMIT:
             raise ValueError('Analysis body exceeds its size limit.')
-        return data
+        return data, restored
 
     def decode(self, data):
         if len(data) > RESULT_LIMIT:

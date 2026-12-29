@@ -1,9 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from rms_backend.records.legacy_codec import index_json_array, pack_json
 from rms_backend.records.archive import read_archive, write_archive
@@ -32,6 +34,47 @@ def storage(budget=1024 * 1024, *, client=None):
 
 
 class RecordResultStoreTests(unittest.TestCase):
+    def test_export_of_cold_legacy_result_does_not_fill_browsing_cache(self):
+        with storage() as (store, _, _, _):
+            original = {'status': 'ready', 'outputs': {'extension': [0, .25, 1]}}
+            identity = store.register('cold', raw=original,
+                                      fields={'status': [True, 'ready'], 'outputs': [False, None]})
+            with store.capture() as versions:
+                body = store.portable(versions[0])
+                versions[0].durable.result(5)
+                self.assertTrue(b''.join(body.chunks()))
+            self.assertIsNone(store.hot(identity))
+            self.assertEqual(store.request(identity).result(5), original)
+            self.assertEqual(store.hot(identity), original)
+
+    def test_browse_joining_legacy_export_receives_complete_result(self):
+        with storage() as (store, _, lane, _):
+            original = {'status': 'ready', 'outputs': {'extension': [0, .25, 1]}}
+            identity = store.register('cold', raw=original,
+                                      fields={'status': [True, 'ready'], 'outputs': [False, None]})
+            encoded, resume = threading.Event(), threading.Event()
+            call = lane.client.call
+
+            def pause_export(operation, **kwargs):
+                reply = call(operation, **kwargs)
+                if operation == 'encode' and kwargs.get('exportOnly'):
+                    encoded.set()
+                    self.assertTrue(resume.wait(8))
+                return reply
+
+            with store.capture() as versions, patch.object(lane.client, 'call', side_effect=pause_export) as calls, \
+                    ThreadPoolExecutor(max_workers=1) as pool:
+                saved = pool.submit(store.portable, versions[0])
+                try:
+                    self.assertTrue(encoded.wait(5))
+                    pending = store.request(identity)
+                finally:
+                    resume.set()
+                self.assertEqual(pending.result(5), original)
+                self.assertEqual(store.hot(identity), original)
+                self.assertTrue(b''.join(saved.result(5).chunks()))
+                self.assertEqual(sum(c.args[0] == 'encode' for c in calls.call_args_list), 1)
+
     def test_repeated_read_failures_do_not_mutate_the_stored_failure_traceback(self):
         with storage() as (store, writer, lane, directory):
             identity = store.register('failed', raw={'status': 'ready', 'discardEntries': []},
@@ -40,7 +83,8 @@ class RecordResultStoreTests(unittest.TestCase):
             reference = AnalysisReference(store, identity)
             failure = AnalysisReadError('saved analysis unavailable')
             version.error = failure
-            for read in (reference.resolve, reference.request, lambda: store.load_for_use(version)):
+            for read in (reference.resolve, reference.request, lambda: store.load_for_use(version),
+                         lambda: store.portable(version)):
                 with self.subTest(read=read):
                     for _ in range(10):
                         try:
