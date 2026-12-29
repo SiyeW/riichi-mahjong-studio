@@ -298,6 +298,8 @@ class RuleKernelTests(unittest.TestCase):
             riichiAccepted=[True, False, False, False],
         )
         self.assertEqual(rule_kernel.get_ankan_candidates(legal, 0), ["4s"])
+        legal["hands"] = [legal_hand + ["4s"], [], [], []]
+        self.assertEqual([a["variant"] for a in get_legal_kan_actions(legal, 0)], ["ankan:4s"])
 
         illegal_hand = [
             "1m", "2m", "3m", "4m", "5m", "6m",
@@ -313,6 +315,8 @@ class RuleKernelTests(unittest.TestCase):
             riichiAccepted=[True, False, False, False],
         )
         self.assertEqual(rule_kernel.get_ankan_candidates(illegal, 0), [])
+        illegal["hands"] = [illegal_hand + ["4s"], [], [], []]
+        self.assertEqual(get_legal_kan_actions(illegal, 0), [])
 
 
 if __name__ == "__main__":

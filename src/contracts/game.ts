@@ -270,7 +270,6 @@ export interface PendingReview {
   parentNodeId: string
   proposedNodeId: string
   chosenKey: string
-  chosenFromDrawn?: boolean
   bestKey: string
   chosenPai?: string | null
   bestPai?: string | null

@@ -1,30 +1,6 @@
-from typing import Any, Dict, List
+from typing import Any, Dict
 
-from .mjai_stream import normalize_tile_for_mjai
 from .rule_kernel import compute_shanten
-
-
-
-TERMINAL_HONOR_TILES = {
-    "1m",
-    "9m",
-    "1p",
-    "9p",
-    "1s",
-    "9s",
-    "E",
-    "S",
-    "W",
-    "N",
-    "P",
-    "F",
-    "C",
-}
-
-
-def count_yaochu_kinds(tiles: List[str]) -> int:
-    normalized = {normalize_tile_for_mjai(tile) for tile in tiles}
-    return len(normalized & TERMINAL_HONOR_TILES)
 
 
 def compute_exhaustive_ryukyoku(snapshot: Dict[str, Any]) -> Dict[str, Any]:

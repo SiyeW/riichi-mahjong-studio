@@ -6,6 +6,17 @@ EMPTY_SEAT_LISTS = [[], [], [], []]
 FALSE_BY_SEAT = [False, False, False, False]
 
 
+def drawn_tile(snapshot, actor):
+    """The declaration is not a discard: its preceding draw is still in hand."""
+    history = snapshot.get("actionHistory") or []
+    event = history[-1] if history else (snapshot.get("lastAction") or {})
+    if event.get("type") == "reach" and event.get("actor") == actor and len(history) >= 2:
+        event = history[-2]
+    if event.get("type") == "tsumo" and event.get("actor") == actor:
+        return event.get("pai")
+    return None
+
+
 def get_pending_dora_counts(snapshot):
     immediate = int(snapshot.get("pendingDoraRevealCount", 1 if snapshot.get("pendingDoraReveal") else 0))
     delayed = int(snapshot.get("pendingDoraRevealAfterActionCount", 0))

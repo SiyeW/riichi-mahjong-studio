@@ -1,5 +1,6 @@
 import copy
 import unittest
+from unittest.mock import patch
 
 from rms_backend import game_tree
 from rms_backend import service
@@ -188,6 +189,39 @@ class MainBranchPolicyTest(unittest.TestCase):
         self.assertEqual(game["nodes"][parent_id]["mainChildId"], original_main_id)
         self.assertEqual(game["nodes"][side_branch_id]["mainChildId"], continuation_id)
         self.assertEqual(game["mainLeafNodeId"], original_main_id)
+
+    def test_review_can_switch_between_drawn_and_held_copies_on_a_reused_branch(self):
+        game = service.STATE["game"]
+        parent_id = game["currentNodeId"]
+        parent = game["nodes"][parent_id]
+        snapshot = parent["snapshot"]
+        snapshot["phase"] = "discard"
+        snapshot["currentActor"] = 0
+        snapshot["hands"][0] = ["1m", "1m", "2m", "3m"] + ["1p", "2p", "3p"] * 3 + ["N"]
+        snapshot["actionHistory"] = [{"type": "tsumo", "actor": 0, "pai": "1m"}]
+        service.persist_snapshot_state(snapshot)
+        analysis = {"discardEntries": [
+            {"pai": "1m", "tsumogiri": True, "probability": .9, "isBest": True},
+            {"pai": "1m", "tsumogiri": False, "probability": .1, "isBest": False},
+        ]}
+        review = service.REVIEW_SESSION
+        with (
+            patch.dict(service.STATE, controlledSeat=0),
+            patch.object(service.DECISION_ANALYSIS, "ensure_cached", return_value=analysis),
+            patch.object(review, "should_trigger", return_value=True),
+        ):
+            review.submit_discard("1m")
+            proposed = game["pendingReview"]["proposedNodeId"]
+            self.assertTrue(game["nodes"][proposed]["comparison"]["isBest"])
+            review.finalize(confirm_proposed=True)
+            game["currentNodeId"] = parent_id
+            review.submit_discard("1m", from_drawn=True)
+            self.assertEqual(game["pendingReview"]["proposedNodeId"], proposed)
+            review.finalize(tile="1m", from_drawn=False)
+        chosen = game["nodes"][game["currentNodeId"]]
+        self.assertFalse(chosen["action"]["tsumogiri"])
+        self.assertFalse(chosen["comparison"]["isBest"])
+        self.assertEqual(len(parent["children"]), 2)
 
     def test_review_choice_occupies_branch_end_and_final_choice_replaces_it(self):
         game = service.STATE["game"]

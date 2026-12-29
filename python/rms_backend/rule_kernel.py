@@ -173,8 +173,9 @@ def get_valid_riichi_discards(
     if len(hand) % 3 != 2:
         return []
     result: list[str] = []
+    families = {_family(value) for value in hand}
     for tile in TILE_INDEX_TO_FAMILY:
-        if tile not in {_family(value) for value in hand}:
+        if tile not in families:
             continue
         candidate = list(hand)
         _remove_tile(candidate, tile)

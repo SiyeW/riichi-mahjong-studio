@@ -7,17 +7,12 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import game_tree
-from . import legal_actions
 from .reaction_decision_history import mark_reaction_resolved
 from . import snapshot_state
-from .hora_calculation import compute_hora_result
-from .rule_kernel import can_declare_riichi, can_declare_tsumo
 from .service_helpers import (
-    actor_just_drew,
     build_comparison_result,
     build_reaction_comparison_result,
     build_special_action_comparison_result,
-    get_abortive_reason_label,
 )
 
 
@@ -76,170 +71,6 @@ class ReviewSession:
             }
         raise ValueError(f"Unsupported or unavailable reaction action: {action_type} ({variant})")
 
-    def build_action_payload(self, action_type, *, pai=None, variant=None, source="user_review"):
-        action = {
-            "type": action_type,
-            "actor": self.state["controlledSeat"],
-            "source": source,
-        }
-        if pai is not None:
-            action["pai"] = pai
-        if variant is not None:
-            action["variant"] = variant
-        return action
-
-    def create_discard_snapshot(self, parent_snapshot, tile, source="user", from_drawn=None):
-        actor = parent_snapshot["currentActor"]
-        next_snapshot = copy.deepcopy(parent_snapshot)
-
-        if parent_snapshot["phase"] == "reach_declaration":
-            if tile not in parent_snapshot["hands"][actor]:
-                raise ValueError(f"Tile {tile} not in hand.")
-
-            tsumogiri = bool(from_drawn)
-            self.round_actions.materialize_reach_declaration_discard(
-                next_snapshot,
-                actor,
-                tile,
-                tsumogiri,
-            )
-            action = self.build_action_payload("dahai", pai=tile, source=source)
-            action["riichi"] = True
-            action["tsumogiri"] = bool(from_drawn)
-            return next_snapshot, action
-
-        self.round_actions.apply_discard(
-            next_snapshot,
-            actor,
-            tile,
-            from_drawn=from_drawn,
-        )
-        action = self.build_action_payload("dahai", pai=tile, source=source)
-        action["tsumogiri"] = bool(from_drawn)
-        return next_snapshot, action
-
-    def create_special_snapshot(self, parent_snapshot, action_type, variant=None, source="user"):
-        actor = parent_snapshot["currentActor"]
-        next_snapshot = copy.deepcopy(parent_snapshot)
-
-        if action_type == "reach" and variant == "declare":
-            if parent_snapshot["riichiAccepted"][actor]:
-                raise ValueError("This seat has already accepted riichi this hand.")
-            if not actor_just_drew(parent_snapshot, actor):
-                raise ValueError("Riichi can only be declared immediately after drawing.")
-            if parent_snapshot["scores"][actor] < 1000:
-                raise ValueError("Riichi requires at least 1000 points.")
-            if not can_declare_riichi(parent_snapshot, actor):
-                raise ValueError("Riichi is not legal in the current position.")
-            next_snapshot["pendingRiichiSeat"] = actor
-            next_snapshot["riichiDeclared"][actor] = True
-            next_snapshot["phase"] = "reach_declaration"
-            next_snapshot["lastAction"] = {
-                "type": "reach",
-                "actor": actor,
-                "pai": "",
-            }
-            next_snapshot["actionHistory"].append({
-                "type": "reach",
-                "actor": actor,
-            })
-            next_snapshot["pendingDiscard"] = None
-            next_snapshot["reactionWindow"] = None
-            snapshot_state.persist(next_snapshot)
-            action = self.build_action_payload("reach", variant="declare", source=source)
-            return next_snapshot, action
-
-        if action_type == "ryukyoku" and variant == "kyuushu_kyuuhai":
-            if not self.round_progression.can_declare_kyuushu_kyuuhai(parent_snapshot, actor):
-                raise ValueError("This hand cannot declare 9 terminals abortive draw.")
-            self.round_progression.mark_abortive_ryukyoku(next_snapshot, variant)
-            action = {
-                "type": "ryukyoku",
-                "actor": self.state["controlledSeat"],
-                "reason": variant,
-                "reasonLabel": get_abortive_reason_label(variant),
-                "source": source,
-            }
-            return next_snapshot, action
-
-        if action_type == "hora":
-            if not actor_just_drew(parent_snapshot, actor):
-                raise ValueError("Tsumo can only be declared on a self-drawn tile.")
-            if not can_declare_tsumo(parent_snapshot, actor):
-                raise ValueError("Tsumo is not legal in the current position.")
-            winning_tile = None
-            if parent_snapshot.get("actionHistory"):
-                last_action = parent_snapshot["actionHistory"][-1]
-                if last_action.get("type") == "tsumo" and last_action.get("actor") == actor:
-                    winning_tile = str(last_action.get("pai") or "")
-            if not winning_tile:
-                raise ValueError("Unable to resolve the tsumo tile for settlement.")
-
-            self.round_progression.promote_delayed_dora_reveal(next_snapshot)
-            self.round_progression.reveal_all_pending_dora(next_snapshot)
-            result = compute_hora_result(next_snapshot, actor, actor, winning_tile, True)
-            next_snapshot["pendingDiscard"] = None
-            next_snapshot["reactionWindow"] = None
-            next_snapshot["phase"] = "game_end"
-            next_snapshot["currentActor"] = actor
-            next_snapshot["lastAction"] = {
-                "type": "hora",
-                "actor": actor,
-                "target": actor,
-                "pai": winning_tile,
-                "isTsumo": True,
-                "deltas": copy.deepcopy(result["deltas"]),
-                "uraMarkers": copy.deepcopy(result["uraMarkers"]),
-                "han": result.get("han"),
-                "fu": result.get("fu"),
-                "yaku": copy.deepcopy(result.get("yaku", [])),
-                "yakuDetails": copy.deepcopy(result.get("yakuDetails", [])),
-                "isOpenHand": result.get("isOpenHand"),
-                "cost": copy.deepcopy(result.get("cost", {})),
-            }
-            next_snapshot["actionHistory"].append(
-                {
-                    "type": "hora",
-                    "actor": actor,
-                    "target": actor,
-                    "pai": winning_tile,
-                }
-            )
-            snapshot_state.persist(next_snapshot)
-            action = {
-                "type": "hora",
-                "actor": actor,
-                "target": actor,
-                "pai": winning_tile,
-                "variant": "tsumo",
-                "source": source,
-            }
-            return next_snapshot, action
-
-        if action_type in ("ankan", "kakan"):
-            entry = next(
-                (
-                    item for item in legal_actions.get_legal_kan_actions(parent_snapshot, actor)
-                    if item.get("variant") == (variant or action_type)
-                ),
-                None,
-            )
-            if not entry:
-                raise ValueError(f"Kan variant is not legal in the current position: {variant or action_type}")
-            response = {
-                "type": entry["type"],
-                "variant": entry["variant"],
-                "actor": actor,
-                "pai": entry.get("pai"),
-                "consumed": copy.deepcopy(entry.get("consumed") or []),
-                "label": entry.get("label"),
-            }
-            self.round_actions.apply_self_kan_action(next_snapshot, response)
-            action = copy.deepcopy(response)
-            action["source"] = source
-            return next_snapshot, action
-
-        raise ValueError(f"Unsupported discard-phase special action: {action_type} ({variant})")
 
     def create_reaction_snapshot(self, parent_snapshot, action_type, variant=None, candidate_id=None):
         next_snapshot = copy.deepcopy(parent_snapshot)
@@ -263,31 +94,17 @@ class ReviewSession:
             action["decisionOnly"] = True
         return next_snapshot, selected, action
 
-    def _reuse_or_review_existing_child(
-        self,
-        game,
-        parent_id,
-        existing_id,
-        comparison,
-        *,
-        action=None,
-        next_snapshot=None,
-        force_commit=False,
-    ):
-        """If reusing an existing child, check whether a review should still be triggered."""
-        if action is not None and next_snapshot is not None:
-            self.dependencies.refresh_reused_child(game, existing_id, action, next_snapshot)
-        if comparison is not None and game["nodes"][existing_id].get("comparison") != comparison:
-            game["nodes"][existing_id]["comparison"] = copy.deepcopy(comparison)
+    def _record_choice(self, game, parent_id, action, next_snapshot, comparison):
+        child_id = self.find_existing_child(game, parent_id, action)
+        if child_id is None:
+            child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
+        else:
+            self.dependencies.refresh_reused_child(game, child_id, action, next_snapshot)
+        child = game["nodes"][child_id]
+        if comparison is not None and child.get("comparison") != comparison:
+            child["comparison"] = copy.deepcopy(comparison)
             game_tree.mark_tree_changed(game)
-        if not force_commit and comparison is not None and self.should_trigger(comparison):
-            self.register(game, parent_id, existing_id, comparison)
-            game["currentNodeId"] = parent_id
-            return False
-        self.dependencies.attach_mainline(parent_id, existing_id)
-        game["currentNodeId"] = existing_id
-        self.dependencies.promote_mainline(game, existing_id)
-        return True
+        return child_id
 
     def find_existing_child(self, game, parent_id, action):
         identity = game_tree.action_identity(action)
@@ -320,127 +137,39 @@ class ReviewSession:
 
         parent_id = pending_review["parentNodeId"]
         proposed_node_id = pending_review["proposedNodeId"]
-        parent_snapshot = game["nodes"][parent_id]["snapshot"]
-        parent_node = game["nodes"][parent_id]
-        analysis = None if confirm_proposed else self.decision_analysis.ensure_cached(parent_node, parent_snapshot)
-
-        if confirm_proposed:
-            chosen_node_id = proposed_node_id
-        else:
-            if pending_review.get("phase") == "discard":
-                if action_type:
-                    if (variant or action_type) == pending_review["chosenKey"]:
-                        chosen_node_id = proposed_node_id
-                    else:
-                        next_snapshot, action = self.create_special_snapshot(parent_snapshot, action_type, variant, source="user_review")
-                        existing_id = self.find_existing_child(game, parent_id, action)
-                        if existing_id is not None:
-                            chosen_node_id = existing_id
-                            self.dependencies.refresh_reused_child(game, existing_id, action, next_snapshot)
-                        else:
-                            chosen_node_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-                            if isinstance(analysis, dict):
-                                comparison = build_special_action_comparison_result(
-                                    analysis,
-                                    action_type,
-                                    self.state["controlledSeat"],
-                                    variant,
-                                )
-                                if comparison is not None:
-                                    game["nodes"][chosen_node_id]["comparison"] = comparison
-                elif not tile:
-                    raise ValueError("A tile or action type must be provided to finalize a discard review.")
-                elif tile == pending_review["chosenKey"] and bool(from_drawn) == bool(pending_review.get("chosenFromDrawn")):
-                    chosen_node_id = proposed_node_id
-                else:
-                    next_snapshot, action = self.create_discard_snapshot(parent_snapshot, tile, from_drawn=from_drawn)
-                    existing_id = self.find_existing_child(game, parent_id, action)
-                    if existing_id is not None:
-                        chosen_node_id = existing_id
-                        self.dependencies.refresh_reused_child(game, existing_id, action, next_snapshot)
-                    else:
-                        chosen_node_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-                        if isinstance(analysis, dict):
-                            comparison = build_comparison_result(
-                                analysis,
-                                tile,
-                                self.state["controlledSeat"],
-                                from_drawn,
-                            )
-                            if comparison is not None:
-                                game["nodes"][chosen_node_id]["comparison"] = comparison
-            elif pending_review.get("phase") == "special":
-                if tile:
-                    if tile == pending_review["chosenKey"] and bool(from_drawn) == bool(pending_review.get("chosenFromDrawn")):
-                        chosen_node_id = proposed_node_id
-                    else:
-                        next_snapshot, action = self.create_discard_snapshot(parent_snapshot, tile, from_drawn=from_drawn)
-                        existing_id = self.find_existing_child(game, parent_id, action)
-                        if existing_id is not None:
-                            chosen_node_id = existing_id
-                            self.dependencies.refresh_reused_child(game, existing_id, action, next_snapshot)
-                        else:
-                            chosen_node_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-                            if isinstance(analysis, dict):
-                                comparison = build_comparison_result(
-                                    analysis,
-                                    tile,
-                                    self.state["controlledSeat"],
-                                    from_drawn,
-                                )
-                                if comparison is not None:
-                                    game["nodes"][chosen_node_id]["comparison"] = comparison
-                else:
-                    if not action_type:
-                        raise ValueError("An action type must be provided to finalize a special review.")
-                    if (variant or action_type) == pending_review["chosenKey"]:
-                        chosen_node_id = proposed_node_id
-                    else:
-                        next_snapshot, action = self.create_special_snapshot(parent_snapshot, action_type, variant, source="user_review")
-                        existing_id = self.find_existing_child(game, parent_id, action)
-                        if existing_id is not None:
-                            chosen_node_id = existing_id
-                            self.dependencies.refresh_reused_child(game, existing_id, action, next_snapshot)
-                        else:
-                            chosen_node_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-                            if isinstance(analysis, dict):
-                                comparison = build_special_action_comparison_result(
-                                    analysis,
-                                    action_type,
-                                    self.state["controlledSeat"],
-                                    variant,
-                                )
-                                if comparison is not None:
-                                    game["nodes"][chosen_node_id]["comparison"] = comparison
-            else:
+        chosen_node_id = proposed_node_id
+        if not confirm_proposed:
+            parent_node = game["nodes"][parent_id]
+            snapshot = parent_node["snapshot"]
+            actor = self.state["controlledSeat"]
+            reaction = pending_review["phase"] not in ("discard", "special")
+            if reaction:
                 if not action_type:
                     raise ValueError("An action type must be provided to finalize a reaction review.")
-                if (candidate_id or variant or action_type) == pending_review["chosenKey"]:
-                    chosen_node_id = proposed_node_id
-                else:
-                    next_snapshot, _selected, action = self.create_reaction_snapshot(
-                        parent_snapshot,
-                        action_type,
-                        variant,
-                        candidate_id,
-                    )
-                    action["source"] = "user_review"
-                    existing_id = self.find_existing_child(game, parent_id, action)
-                    if existing_id is not None:
-                        chosen_node_id = existing_id
-                        self.dependencies.refresh_reused_child(game, existing_id, action, next_snapshot)
+                next_snapshot, _selected, action = self.create_reaction_snapshot(
+                    snapshot, action_type, variant, candidate_id)
+                action["source"] = "user_review"
+            elif tile:
+                next_snapshot, action = self.round_actions.create_discard_snapshot(
+                    snapshot, tile, source="user_review", from_drawn=from_drawn)
+            elif action_type:
+                next_snapshot, action = self.round_actions.create_special_snapshot(
+                    snapshot, action_type, variant, source="user_review")
+            else:
+                raise ValueError("A tile or action type is required to finalize a review.")
+
+            proposed = game["nodes"][proposed_node_id]["action"]
+            if game_tree.action_identity(action) != game_tree.action_identity(proposed):
+                analysis = self.decision_analysis.ensure_cached(parent_node, snapshot)
+                comparison = None
+                if isinstance(analysis, dict):
+                    if reaction:
+                        comparison = build_reaction_comparison_result(analysis, action_type, actor, variant, candidate_id)
+                    elif tile:
+                        comparison = build_comparison_result(analysis, tile, actor, action["tsumogiri"])
                     else:
-                        chosen_node_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-                    if isinstance(analysis, dict):
-                        comparison = build_reaction_comparison_result(
-                            analysis,
-                            action_type,
-                            self.state["controlledSeat"],
-                            variant,
-                            candidate_id,
-                        )
-                        if comparison is not None:
-                            game["nodes"][chosen_node_id]["comparison"] = comparison
+                        comparison = build_special_action_comparison_result(analysis, action_type, actor, variant)
+                chosen_node_id = self._record_choice(game, parent_id, action, next_snapshot, comparison)
 
         game["pendingReview"] = None
         if not self.dependencies.replace_pending_review_main_child(
@@ -454,14 +183,13 @@ class ReviewSession:
         self.dependencies.promote_mainline(game, chosen_node_id)
         self.advance_after_review(game, game["nodes"][chosen_node_id]["snapshot"])
 
-    def register(self, game, parent_id, child_id, comparison, chosen_from_drawn=False):
+    def register(self, game, parent_id, child_id, comparison):
         self.dependencies.attach_mainline(parent_id, child_id)
         game["pendingReview"] = {
             "phase": comparison["phase"],
             "parentNodeId": parent_id,
             "proposedNodeId": child_id,
             "chosenKey": comparison["chosenKey"],
-            "chosenFromDrawn": bool(chosen_from_drawn),
             "bestKey": comparison["bestKey"],
             "chosenPai": comparison.get("chosenPai"),
             "bestPai": comparison.get("bestPai"),
@@ -504,9 +232,11 @@ class ReviewSession:
         ):
             self.game_flow.advance(game)
 
-    def submit_reviewable_child(self, game, parent_id, child_id, comparison, force_commit=False, chosen_from_drawn=False):
+    def _submit_choice(self, game, action, next_snapshot, comparison, *, force_commit=False):
+        parent_id = game["currentNodeId"]
+        child_id = self._record_choice(game, parent_id, action, next_snapshot, comparison)
         if not force_commit and self.should_trigger(comparison):
-            self.register(game, parent_id, child_id, comparison, chosen_from_drawn=chosen_from_drawn)
+            self.register(game, parent_id, child_id, comparison)
             game["currentNodeId"] = parent_id
             return False
 
@@ -531,7 +261,7 @@ class ReviewSession:
         if actor != self.state["controlledSeat"]:
             raise ValueError("Only the controlled seat can declare this action.")
 
-        next_snapshot, action = self.create_special_snapshot(current_snapshot, action_type, variant, source="user")
+        next_snapshot, action = self.round_actions.create_special_snapshot(current_snapshot, action_type, variant, source="user")
         comparison = None
         analysis = self.decision_analysis.ensure_cached(current_node, current_snapshot)
         if isinstance(analysis, dict):
@@ -542,24 +272,7 @@ class ReviewSession:
                 variant,
             )
 
-        parent_id = game["currentNodeId"]
-        existing_id = self.find_existing_child(game, parent_id, action)
-        if existing_id is not None:
-            self._reuse_or_review_existing_child(
-                game,
-                parent_id,
-                existing_id,
-                comparison,
-                action=action,
-                next_snapshot=next_snapshot,
-            )
-            return
-
-        child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-        if comparison is not None:
-            game["nodes"][child_id]["comparison"] = comparison
-        committed = self.submit_reviewable_child(game, parent_id, child_id, comparison)
-        if not committed:
+        if not self._submit_choice(game, action, next_snapshot, comparison):
             return
 
         if action_type in ("ankan", "kakan") and next_snapshot["phase"] == "game_end":
@@ -570,105 +283,36 @@ class ReviewSession:
             self.round_progression.advance_terminal_round(game)
 
     def submit_discard(self, tile, from_drawn=None):
-        self.ensure_game_loaded()
-        game = self.state["game"]
-        if game.get("pendingReview"):
-            self.finalize(tile=tile, from_drawn=from_drawn)
-            return
-
-        current_snapshot = game["nodes"][game["currentNodeId"]]["snapshot"]
-        current_node = game["nodes"][game["currentNodeId"]]
-        actor = current_snapshot["currentActor"]
-
-        if actor != self.state["controlledSeat"]:
-            raise ValueError("It is not the controlled seat's turn.")
-        if current_snapshot["phase"] != "discard":
-            raise ValueError("The current state is not waiting for a discard.")
-
-        next_snapshot, action = self.create_discard_snapshot(current_snapshot, tile, source="user", from_drawn=from_drawn)
-
-        comparison = None
-        force_commit = current_snapshot.get("pendingRiichiSeat") == actor
-        analysis = self.decision_analysis.ensure_cached(current_node, current_snapshot)
-        if isinstance(analysis, dict):
-            comparison = build_comparison_result(
-                analysis,
-                tile,
-                actor,
-                from_drawn,
-            )
-
-        parent_id = game["currentNodeId"]
-        existing_id = self.find_existing_child(game, parent_id, action)
-        if existing_id is not None:
-            self._reuse_or_review_existing_child(
-                game,
-                parent_id,
-                existing_id,
-                comparison,
-                action=action,
-                next_snapshot=next_snapshot,
-                force_commit=force_commit,
-            )
-            return
-
-        child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-        if comparison is not None:
-            game["nodes"][child_id]["comparison"] = comparison
-        committed = self.submit_reviewable_child(game, parent_id, child_id, comparison, force_commit=force_commit, chosen_from_drawn=from_drawn)
-        if not committed:
-            return
+        self._submit_discard(tile, from_drawn, phase="discard")
 
     def toggle_riichi(self):
         self.submit_special_action("reach", "declare")
 
     def submit_riichi_discard(self, tile, from_drawn=None):
+        self._submit_discard(tile, from_drawn, phase="reach_declaration")
+
+    def _submit_discard(self, tile, from_drawn, *, phase):
         self.ensure_game_loaded()
         game = self.state["game"]
         if game.get("pendingReview"):
             self.finalize(tile=tile, from_drawn=from_drawn)
             return
-        current_snapshot = game["nodes"][game["currentNodeId"]]["snapshot"]
-        current_node = game["nodes"][game["currentNodeId"]]
-        actor = current_snapshot["currentActor"]
 
+        node = game["nodes"][game["currentNodeId"]]
+        snapshot = node["snapshot"]
+        actor = snapshot["currentActor"]
         if actor != self.state["controlledSeat"]:
-            raise ValueError("Not the controlled seat.")
-        if current_snapshot["phase"] != "reach_declaration":
-            raise ValueError("Not in reach declaration phase.")
-        if tile not in current_snapshot["hands"][actor]:
-            raise ValueError(f"Tile {tile} not in hand.")
+            raise ValueError("It is not the controlled seat's turn.")
+        if snapshot["phase"] != phase:
+            raise ValueError("The current state is not waiting for this discard.")
 
-        next_snapshot, action = self.create_discard_snapshot(current_snapshot, tile, source="user", from_drawn=from_drawn)
+        next_snapshot, action = self.round_actions.create_discard_snapshot(snapshot, tile, from_drawn=from_drawn)
+        analysis = self.decision_analysis.ensure_cached(node, snapshot)
         comparison = None
-        analysis = self.decision_analysis.ensure_cached(current_node, current_snapshot)
         if isinstance(analysis, dict):
-            comparison = build_comparison_result(
-                analysis,
-                tile,
-                actor,
-                from_drawn,
-            )
-
-        parent_id = game["currentNodeId"]
-        existing_id = self.find_existing_child(game, parent_id, action)
-        if existing_id is not None:
-            self._reuse_or_review_existing_child(
-                game,
-                parent_id,
-                existing_id,
-                comparison,
-                action=action,
-                next_snapshot=next_snapshot,
-            )
-            return
-
-        child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-        if comparison is not None:
-            game["nodes"][child_id]["comparison"] = comparison
-        committed = self.submit_reviewable_child(game, parent_id, child_id, comparison, chosen_from_drawn=from_drawn)
-        if not committed:
-            return
+            comparison = build_comparison_result(analysis, tile, actor, action["tsumogiri"])
+        self._submit_choice(game, action, next_snapshot, comparison,
+                            force_commit=phase == "discard" and snapshot.get("pendingRiichiSeat") == actor)
 
     def submit_abortive_draw(self, reason):
         self.submit_special_action("ryukyoku", reason)
@@ -759,24 +403,5 @@ class ReviewSession:
                 candidate_id,
             )
 
-        parent_id = game["currentNodeId"]
-        existing_id = self.find_existing_child(game, parent_id, action)
-        if existing_id is not None:
-            self._reuse_or_review_existing_child(
-                game,
-                parent_id,
-                existing_id,
-                comparison,
-                action=action,
-                next_snapshot=next_snapshot,
-            )
-            return
-
-        child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-        if comparison is not None:
-            game["nodes"][child_id]["comparison"] = comparison
-        committed = self.submit_reviewable_child(game, parent_id, child_id, comparison)
-        if not committed:
-            return
-
-        self.advance_after_review(game, next_snapshot)
+        if self._submit_choice(game, action, next_snapshot, comparison):
+            self.advance_after_review(game, next_snapshot)

@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import snapshot_state
-from .hora_calculation import compute_hora_result
 from .reaction_decision_history import get_active_reaction_window, reaction_window_field
 from .rule_kernel import can_ankan, can_declare_riichi, can_declare_tsumo
 from .service_helpers import actor_just_drew
@@ -43,125 +42,26 @@ class GameFlow:
 
     def choose_ai_discard(self, snapshot, actor):
         snapshot_state.sync(snapshot)
-        model_path = self.dependencies.action_weight_path()
-        can_use_drawn_tile_options = actor_just_drew(snapshot, actor)
-        response = self.dependencies.choose_ai_action(snapshot, actor, model_path)
-        requested_tsumogiri = response.get("tsumogiri") if isinstance(response.get("tsumogiri"), bool) else None
-        used_fallback = False
-        self.dependencies.debug(f"[FLOW] choose_ai_discard actor={actor} can_use_drawn={can_use_drawn_tile_options} response_type={response.get('type')} pai={response.get('pai')}")
-        if (
-            can_use_drawn_tile_options
-            and response.get("type") == "reach"
-            and can_declare_riichi(snapshot, actor)
-        ):
-            return {"type": "reach", "actor": actor}
+        response = self.dependencies.choose_ai_action(snapshot, actor, self.dependencies.action_weight_path())
+        kind = response.get("type")
+        if actor_just_drew(snapshot, actor):
+            if kind == "reach" and can_declare_riichi(snapshot, actor):
+                return {"type": "reach", "variant": "declare", "actor": actor}
+            if kind in ("ankan", "kakan", "hora", "ryukyoku"):
+                return response
+            if kind == "none" and response.get("variant") == "skip_ankan":
+                return response
 
-        if can_use_drawn_tile_options and response.get("type") in ("ankan", "kakan"):
-            self.dependencies.debug("[FLOW] choose_ai_discard returning kan action")
-            return copy.deepcopy(response)
+        if kind == "dahai" and response.get("pai") in snapshot["hands"][actor]:
+            # The selected host candidate omits False on hand discards.
+            return {**response, "tsumogiri": bool(response.get("tsumogiri"))}
 
-        if response.get("type") in ("none", "pon", "chi", "daiminkan", "reach", "ankan", "kakan"):
-            self.dependencies.debug(f"[FLOW] choose_ai_discard FALLBACK from type={response.get('type')}")
-            fallback_tile = None
-            if snapshot.get("actionHistory"):
-                last_action = snapshot["actionHistory"][-1]
-                if last_action.get("type") == "tsumo" and last_action.get("actor") == actor:
-                    candidate = str(last_action.get("pai") or "")
-                    if candidate in snapshot["hands"][actor]:
-                        fallback_tile = candidate
-            if fallback_tile is None and snapshot["hands"][actor]:
-                fallback_tile = snapshot["hands"][actor][-1]
-            if fallback_tile is None:
-                raise ValueError(f"AI actor {actor} had no fallback discard after invalid discard-phase response: {response}")
-            response = {
-                "type": "dahai",
-                "actor": actor,
-                "pai": fallback_tile,
-                "meta": {
-                    "fallback": True,
-                    "original": copy.deepcopy(response),
-                },
-            }
-            used_fallback = True
-
-        if can_use_drawn_tile_options and response.get("type") == "hora":
-            winning_tile = None
-            if snapshot.get("actionHistory"):
-                last_action = snapshot["actionHistory"][-1]
-                if last_action.get("type") == "tsumo" and last_action.get("actor") == actor:
-                    winning_tile = str(last_action.get("pai") or "")
-            if winning_tile and can_declare_tsumo(snapshot, actor):
-                try:
-                    compute_hora_result(copy.deepcopy(snapshot), actor, actor, winning_tile, True)
-                    return {
-                        "type": "hora",
-                        "actor": actor,
-                        "pai": winning_tile,
-                    }
-                except Exception:  # pylint: disable=broad-except
-                    pass
-            response = {
-                "type": "none",
-                "actor": actor,
-                "variant": "none",
-                "label": "Pass",
-                "meta": {
-                    "skip_reason": "invalid_self_hora",
-                },
-            }
-
-        if response.get("type") != "dahai":
-            fallback_tile = None
-            if snapshot.get("actionHistory"):
-                last_action = snapshot["actionHistory"][-1]
-                if last_action.get("type") == "tsumo" and last_action.get("actor") == actor:
-                    candidate = str(last_action.get("pai") or "")
-                    if candidate in snapshot["hands"][actor]:
-                        fallback_tile = candidate
-            if fallback_tile is None and snapshot["hands"][actor]:
-                fallback_tile = snapshot["hands"][actor][-1]
-            if fallback_tile is None:
-                raise ValueError(f"Unsupported AI response for current discard flow: {response}")
-            response = {
-                "type": "dahai",
-                "actor": actor,
-                "pai": fallback_tile,
-                "meta": {
-                    "fallback": True,
-                    "original": copy.deepcopy(response),
-                },
-            }
-            used_fallback = True
-        tile = response.get("pai")
-        if tile not in snapshot["hands"][actor]:
-            normalized = str(tile).replace("5m", "5mr").replace("5p", "5pr").replace("5s", "5sr")
-            if normalized in snapshot["hands"][actor]:
-                tile = normalized
-        if tile not in snapshot["hands"][actor]:
-            fallback_tile = None
-            if snapshot.get("actionHistory"):
-                last_action = snapshot["actionHistory"][-1]
-                if last_action.get("type") == "tsumo" and last_action.get("actor") == actor:
-                    candidate = str(last_action.get("pai") or "")
-                    if candidate in snapshot["hands"][actor]:
-                        fallback_tile = candidate
-            if fallback_tile is None and snapshot["hands"][actor]:
-                fallback_tile = snapshot["hands"][actor][-1]
-            if fallback_tile is None:
-                raise ValueError(f"AI selected tile {tile} not present in hand for actor {actor}.")
-            tile = fallback_tile
-            used_fallback = True
-        return {
-            "type": "dahai",
-            "actor": actor,
-            "pai": tile,
-            "tsumogiri": self.round_actions.resolve_discard_tsumogiri(
-                snapshot,
-                actor,
-                tile,
-                None if used_fallback else requested_tsumogiri,
-            ),
-        }
+        # A fallback must respect kuikae and declaration discard restrictions.
+        choices = [action for action in self.dependencies.build_legal_actions(snapshot, controlled_seat=actor)
+                   if action["type"] == "dahai"]
+        if not choices:
+            raise ValueError(f"No legal fallback discard for actor {actor}.")
+        return next((action for action in choices if action.get("tsumogiri")), choices[-1])
 
     def create_tsumo_node(self, game, parent_snapshot, actor, source="wall"):
         """Create a TSUMO child node: draw a tile for the actor, transitioning to discard phase."""
@@ -180,11 +80,7 @@ class GameFlow:
         }
         if source != "wall":
             action["source"] = source
-        parent_id = game["currentNodeId"]
-        child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-        self.dependencies.attach_mainline(parent_id, child_id)
-        game["currentNodeId"] = child_id
-        self.dependencies.promote_mainline(game, child_id)
+        self._commit_action(game, next_snapshot, action)
 
     def advance_reaction_window(self, game, snapshot):
         """Resolve other seats' choices before committing the action or next draw."""
@@ -225,190 +121,43 @@ class GameFlow:
         else:
             action = copy.deepcopy(response)
 
-        parent_id = game["currentNodeId"]
-        child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-        self.dependencies.attach_mainline(parent_id, child_id)
-        game["currentNodeId"] = child_id
-        self.dependencies.promote_mainline(game, child_id)
+        self._commit_action(game, next_snapshot, action)
         if exhausted:
             self.round_progression.advance_terminal_round(game)
 
     def process_ai_discard(self, game, snapshot, actor):
         """Compute AI discard action and create the appropriate child node."""
-        self.dependencies.debug(f"[FLOW] _process_ai_discard actor={actor} phase={snapshot.get('phase')} hand_len={len(snapshot['hands'][actor])}")
-        ai_action = self.choose_ai_discard(snapshot, actor)
-        self.dependencies.debug(f"[FLOW] _process_ai_discard ai_action type={ai_action.get('type')} pai={ai_action.get('pai')} riichi={ai_action.get('riichi')}")
-
-        if ai_action["type"] == "hora":
+        choice = self.choose_ai_discard(snapshot, actor)
+        kind = choice["type"]
+        if kind == "dahai":
+            next_snapshot, action = self.round_actions.create_discard_snapshot(
+                snapshot, choice["pai"], source="ai", from_drawn=bool(choice.get("tsumogiri")))
+        elif kind == "none" and choice.get("variant") == "skip_ankan":
             next_snapshot = copy.deepcopy(snapshot)
-            if ai_action.get("riichi"):
-                next_snapshot["pendingRiichiSeat"] = actor
-                if "kyokuState" in next_snapshot:
-                    next_snapshot["kyokuState"]["pendingRiichiSeat"] = actor
-                next_snapshot["riichiDeclared"][actor] = True
-                next_snapshot["actionHistory"].append({"type": "reach", "actor": actor})
-                self.round_progression.accept_riichi_for_seat(
-                    next_snapshot,
-                    actor,
-                    clear_pending=True,
-                )
-            self.round_progression.promote_delayed_dora_reveal(next_snapshot)
-            self.round_progression.reveal_all_pending_dora(next_snapshot)
-            result = compute_hora_result(next_snapshot, actor, actor, str(ai_action.get("pai") or ""), True)
-            next_snapshot["pendingDiscard"] = None
-            next_snapshot["reactionWindow"] = None
-            next_snapshot["phase"] = "game_end"
-            next_snapshot["currentActor"] = actor
-            next_snapshot["lastAction"] = {
-                "type": "hora",
-                "actor": actor,
-                "target": actor,
-                "pai": str(ai_action.get("pai") or ""),
-                "isTsumo": True,
-                "deltas": copy.deepcopy(result["deltas"]),
-                "uraMarkers": copy.deepcopy(result["uraMarkers"]),
-                "han": result.get("han"),
-                "fu": result.get("fu"),
-                "yaku": copy.deepcopy(result.get("yaku", [])),
-                "yakuDetails": copy.deepcopy(result.get("yakuDetails", [])),
-                "isOpenHand": result.get("isOpenHand"),
-                "cost": copy.deepcopy(result.get("cost", {})),
-            }
-            next_snapshot["actionHistory"].append({
-                "type": "hora",
-                "actor": actor,
-                "target": actor,
-                "pai": str(ai_action.get("pai") or ""),
-            })
+            next_snapshot["riichiDiscardState"] = "tsumogiri"
             snapshot_state.persist(next_snapshot)
-            action = {
-                "type": "hora",
-                "actor": actor,
-                "target": actor,
-                "pai": str(ai_action.get("pai") or ""),
-                "variant": "tsumo",
-                "source": "ai",
-            }
-            if ai_action.get("riichi"):
-                action["riichi"] = True
-            parent_id = game["currentNodeId"]
-            child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-            self.dependencies.attach_mainline(parent_id, child_id)
-            game["currentNodeId"] = child_id
-            self.dependencies.promote_mainline(game, child_id)
-            return
-
-        if ai_action["type"] in ("ankan", "kakan"):
-            next_snapshot = copy.deepcopy(snapshot)
-            self.round_actions.apply_self_kan_action(next_snapshot, ai_action)
-            action = copy.deepcopy(ai_action)
-            action["source"] = "ai"
-            parent_id = game["currentNodeId"]
-            child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-            self.dependencies.attach_mainline(parent_id, child_id)
-            game["currentNodeId"] = child_id
-            self.dependencies.promote_mainline(game, child_id)
-            if next_snapshot["phase"] != "game_end":
-                return
+            action = dict(type="none", variant="skip_ankan", actor=actor, decisionOnly=True,
+                          pai=snapshot_state.drawn_tile(snapshot, actor), tsumogiri=True, source="ai")
+        else:
+            next_snapshot, action = self.round_actions.create_special_snapshot(
+                snapshot, kind, choice.get("variant"), source="ai")
+        self._commit_action(game, next_snapshot, action)
+        if kind == "none":
+            self.process_riichi_auto_tsumogiri(game, next_snapshot, actor)
+        elif kind in ("ankan", "kakan", "ryukyoku") and next_snapshot["phase"] == "game_end":
             self.round_progression.advance_terminal_round(game)
-            return
-
-        if ai_action["type"] == "reach":
-            next_snapshot = copy.deepcopy(snapshot)
-            snapshot_state.sync(next_snapshot)
-            next_snapshot["pendingRiichiSeat"] = actor
-            if "kyokuState" in next_snapshot:
-                next_snapshot["kyokuState"]["pendingRiichiSeat"] = actor
-            next_snapshot["riichiDeclared"][actor] = True
-            next_snapshot["actionHistory"].append({"type": "reach", "actor": actor})
-            next_snapshot["lastAction"] = {"type": "reach", "actor": actor}
-            next_snapshot["phase"] = "reach_declaration"
-            next_snapshot["pendingDiscard"] = None
-            next_snapshot["reactionWindow"] = None
-            snapshot_state.persist(next_snapshot)
-            action = {
-                "type": "reach",
-                "variant": "declare",
-                "actor": actor,
-                "source": "ai",
-            }
-            parent_id = game["currentNodeId"]
-            child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-            self.dependencies.attach_mainline(parent_id, child_id)
-            game["currentNodeId"] = child_id
-            self.dependencies.promote_mainline(game, child_id)
-            return
-
-        if snapshot.get("riichiAccepted", [False] * 4)[actor]:
-            skip_action = next(
-                (
-                    copy.deepcopy(candidate)
-                    for candidate in self.dependencies.build_legal_actions(snapshot, controlled_seat=actor)
-                    if candidate.get("type") == "none"
-                ),
-                None,
-            )
-            if skip_action is not None:
-                skip_action.pop("id", None)
-                skip_action["decisionOnly"] = True
-                skip_action["source"] = "ai"
-                skip_snapshot = copy.deepcopy(snapshot)
-                skip_snapshot["riichiDiscardState"] = "tsumogiri"
-                snapshot_state.persist(skip_snapshot)
-                parent_id = game["currentNodeId"]
-                skip_id = self.dependencies.create_node(game, parent_id, skip_action, skip_snapshot)
-                self.dependencies.attach_mainline(parent_id, skip_id)
-                game["currentNodeId"] = skip_id
-                self.dependencies.promote_mainline(game, skip_id)
-                snapshot = skip_snapshot
-
-        discard_tile = ai_action["pai"]
-        tsumogiri = bool(ai_action.get("tsumogiri"))
-        next_snapshot = copy.deepcopy(snapshot)
-        self.round_actions.apply_discard(
-            next_snapshot,
-            actor,
-            discard_tile,
-            from_drawn=tsumogiri,
-        )
-        next_snapshot["reactionWindow"] = None
-        action = {
-            "type": "dahai",
-            "actor": actor,
-            "pai": discard_tile,
-            "tsumogiri": tsumogiri,
-            "source": "ai",
-        }
-        parent_id = game["currentNodeId"]
-        child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-        self.dependencies.attach_mainline(parent_id, child_id)
-        game["currentNodeId"] = child_id
-        self.dependencies.promote_mainline(game, child_id)
 
     def process_riichi_auto_tsumogiri(self, game, snapshot, actor):
-        """Auto-discard the drawn tile as tsumogiri for a riichi'd player."""
-        hand = list(snapshot.get("hands", [])[actor])
-        action_history = snapshot.get("actionHistory") or []
-        last_action = action_history[-1] if action_history else {}
-        drawn_tile = last_action.get("pai", "") if last_action.get("type") == "tsumo" and last_action.get("actor") == actor else ""
-        if not drawn_tile and hand:
-            drawn_tile = hand[-1]
+        """Auto-discard only the tile from the recorded draw."""
+        drawn_tile = snapshot_state.drawn_tile(snapshot, actor)
         if not drawn_tile:
             raise ValueError("Cannot determine drawn tile for riichi auto-tsumogiri.")
-
-        next_snapshot = copy.deepcopy(snapshot)
+        next_snapshot, action = self.round_actions.create_discard_snapshot(
+            snapshot, drawn_tile, source="riichi_auto", from_drawn=True)
         next_snapshot["riichiDiscardState"] = None
-        self.round_actions.apply_discard(next_snapshot, actor, drawn_tile)
-        next_snapshot["reactionWindow"] = None
+        self._commit_action(game, next_snapshot, action)
 
-        action = {
-            "type": "dahai",
-            "actor": actor,
-            "pai": drawn_tile,
-            "tsumogiri": True,
-            "source": "riichi_auto",
-        }
-
+    def _commit_action(self, game, next_snapshot, action):
         parent_id = game["currentNodeId"]
         child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
         self.dependencies.attach_mainline(parent_id, child_id)
@@ -471,61 +220,7 @@ class GameFlow:
             if current_snapshot["currentActor"] == self.dependencies.controlled_seat():
                 return
             actor = current_snapshot["currentActor"]
-            model_path = self.dependencies.action_weight_path()
-            response = self.dependencies.choose_ai_action(current_snapshot, actor, model_path)
-            self.dependencies.debug(f"[FLOW] advance reach_declaration AI actor={actor} response_type={response.get('type')} pai={response.get('pai')}")
-
-            tile = response.get("pai") if response.get("type") == "dahai" else None
-            used_fallback = response.get("type") != "dahai"
-            requested_tsumogiri = response.get("tsumogiri") if isinstance(response.get("tsumogiri"), bool) else None
-            if not tile or tile not in current_snapshot["hands"][actor]:
-                normalized = str(tile or "").replace("5m", "5mr").replace("5p", "5pr").replace("5s", "5sr")
-                if normalized in current_snapshot["hands"][actor]:
-                    tile = normalized
-            if not tile or tile not in current_snapshot["hands"][actor]:
-                if current_snapshot.get("actionHistory"):
-                    last_action = current_snapshot["actionHistory"][-1]
-                    if last_action.get("type") == "tsumo" and last_action.get("actor") == actor:
-                        candidate = str(last_action.get("pai") or "")
-                        if candidate in current_snapshot["hands"][actor]:
-                            tile = candidate
-                            used_fallback = True
-            if not tile or tile not in current_snapshot["hands"][actor]:
-                tile = current_snapshot["hands"][actor][-1] if current_snapshot["hands"][actor] else None
-                used_fallback = True
-            if not tile:
-                raise ValueError(f"AI reach_declaration: no valid discard tile for actor {actor}")
-
-            tsumogiri = self.round_actions.resolve_discard_tsumogiri(
-                current_snapshot,
-                actor,
-                tile,
-                None if used_fallback else requested_tsumogiri,
-            )
-
-            next_snapshot = copy.deepcopy(current_snapshot)
-            snapshot_state.sync(next_snapshot)
-            self.round_actions.materialize_reach_declaration_discard(
-                next_snapshot,
-                actor,
-                tile,
-                tsumogiri,
-            )
-            snapshot_state.persist(next_snapshot)
-            next_snapshot["reactionWindow"] = None
-            action = {
-                "type": "dahai",
-                "actor": actor,
-                "pai": tile,
-                "tsumogiri": tsumogiri,
-                "riichi": True,
-                "source": "ai",
-            }
-            parent_id = game["currentNodeId"]
-            child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-            self.dependencies.attach_mainline(parent_id, child_id)
-            game["currentNodeId"] = child_id
-            self.dependencies.promote_mainline(game, child_id)
+            self.process_ai_discard(game, current_snapshot, actor)
             return
 
         if self.round_progression.has_immediate_dora_reveal(current_snapshot):
@@ -535,11 +230,7 @@ class GameFlow:
             self.round_progression.maybe_mark_abortive_ryukyoku(next_snapshot)
             snapshot_state.persist(next_snapshot)
             action = copy.deepcopy(next_snapshot.get("lastAction") or {"type": "dora", "actor": current_snapshot.get("currentActor", 0)})
-            parent_id = game["currentNodeId"]
-            child_id = self.dependencies.create_node(game, parent_id, action, next_snapshot)
-            self.dependencies.attach_mainline(parent_id, child_id)
-            game["currentNodeId"] = child_id
-            self.dependencies.promote_mainline(game, child_id)
+            self._commit_action(game, next_snapshot, action)
             return
 
         if current_snapshot.get("pendingRinshanDraw") and current_snapshot["phase"] == "draw_or_discard":

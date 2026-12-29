@@ -56,7 +56,6 @@ from .rule_kernel import (
     can_declare_riichi,
     can_declare_tsumo,
     build_player_state,
-    get_ankan_candidates,
 )
 
 def get_project_root() -> Path:
@@ -504,10 +503,6 @@ def build_legal_actions(snapshot, controlled_seat=None):
         can_declare_tsumo=can_declare_tsumo,
         can_declare_riichi=can_declare_riichi,
         can_declare_kyuushu_kyuuhai=ROUND_PROGRESSION.can_declare_kyuushu_kyuuhai,
-        get_ankan_candidates=get_ankan_candidates,
-        get_legal_kan_actions=lambda snapshot, actor: legal_actions.get_legal_kan_actions(
-            snapshot, actor
-        ),
         reaction_candidates=ROUND_ACTIONS.reaction_candidates,
         debug=debug_flow,
     )

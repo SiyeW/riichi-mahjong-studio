@@ -9,20 +9,22 @@ from rms_backend.action_recommendation_gateway import ActionRecommendationGatewa
 from rms_backend.service_helpers import build_wall
 
 
-def game_with_hands(seed, hands):
+def game_with_hands(seed, hands, *, draw=None):
     game = service.create_empty_game(seed)
     node = game["nodes"][game["currentNodeId"]]
     stock = list(build_wall(random.Random(seed)))
     for hand in hands:
         for tile in hand:
             stock.remove(tile)
+    if draw:
+        stock.remove(draw)
     wall = []
     for hand in hands:
         remaining = 13 - len(hand)
         wall.extend(hand + stock[:remaining])
         del stock[:remaining]
     node["snapshot"] = game_setup.create_initial_snapshot(
-        node["snapshot"]["matchState"], full_wall=wall + stock,
+        node["snapshot"]["matchState"], full_wall=wall + ([draw] if draw else []) + stock,
     )
     return game
 
@@ -59,20 +61,51 @@ class LiveReactionFlowTests(unittest.TestCase):
         wire = [entry["action"] for entry in candidates]
         for action in wire:
             self.assertEqual(action["actor"], params["controlledSeat"])
-            if action["type"] != "none":
+            if action["type"] in ("pon", "chi", "daiminkan", "hora"):
                 self.assertEqual(action["target"], params["events"][-1]["actor"])
                 self.assertEqual(action["pai"], params["events"][-1]["pai"])
         desired = self.choose(wire)
-        chosen = next(entry for entry in candidates if entry["action"]["type"] == desired)
+        chosen = next((entry for entry in candidates if entry["action"] == desired or entry["action"]["type"] == desired), None)
+        self.assertIsNotNone(chosen, (desired, wire))
         return {"outputs": [{"id": "action-recommendation", "data": {
             "bestCandidateId": chosen["candidateId"],
             "candidates": [{"candidateId": entry["candidateId"], "metrics": {"score": 1.0 if entry is chosen else 0.0}}
                            for entry in candidates],
         }}]}
 
+    def test_engine_nine_terminals_is_not_silently_replaced_by_a_discard(self):
+        hand = ["1m", "9m", "1p", "9p", "1s", "9s", "E", "S", "2m", "3m", "4m", "5m", "6m"]
+        game = game_with_hands(13, [hand, [], [], []], draw="P")
+        service.STATE.update(game=game, controlledSeat=1)
+        self.choose = lambda wire: "ryukyoku"
+        service.GAME_FLOW.advance(game)
+        self.assertEqual(current(game)["action"]["type"], "round_result")
+        declaration = game["nodes"][current(game)["parentId"]]
+        self.assertEqual(declaration["action"]["type"], "ryukyoku")
+        self.assertEqual(declaration["snapshot"]["lastAction"]["reason"], "kyuushu_kyuuhai")
+        self.assertIsNone(declaration["snapshot"]["pendingDiscard"])
+
+    def test_engine_discard_identity_survives_reach_and_duplicate_draws(self):
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "1p", "1p", "2p", "2p"]
+        for reach, tsumogiri in ((False, False), (True, True), (True, False)):
+            with self.subTest(reach=reach, tsumogiri=tsumogiri):
+                game = game_with_hands(13, [hand, [], [], []], draw="1p")
+                service.STATE.update(game=game, controlledSeat=1)
+                if reach:
+                    self.choose = lambda wire: "reach"
+                    service.GAME_FLOW.advance(game)
+                    self.assertEqual(current(game)["action"]["type"], "reach")
+                self.choose = lambda wire: {"type": "dahai", "actor": 0, "pai": "1p", "tsumogiri": tsumogiri}
+                service.GAME_FLOW.advance(game)
+                node = current(game)
+                self.assertEqual(node["action"]["tsumogiri"], tsumogiri)
+                self.assertEqual(node["snapshot"]["pendingDiscard"]["tsumogiri"], tsumogiri)
+                self.assertEqual(node["snapshot"]["actionHistory"][-1]["tsumogiri"], tsumogiri)
+                self.assertEqual(node["snapshot"]["pendingDiscard"]["riichi"], reach)
+
     def discard(self, game, tile):
         service.STATE["game"] = game
-        snapshot, action = service.REVIEW_SESSION.create_discard_snapshot(current(game)["snapshot"], tile)
+        snapshot, action = service.ROUND_ACTIONS.create_discard_snapshot(current(game)["snapshot"], tile)
         game["currentNodeId"] = service.TREE_EDITS.create_node(game, game["currentNodeId"], action, snapshot)
         self.assertIsNone(snapshot["reactionWindow"])
         return snapshot
@@ -146,7 +179,7 @@ class LiveReactionFlowTests(unittest.TestCase):
         snapshot["doraIndicatorStack"] = ["9m", "9m"]
         service.ROUND_PROGRESSION.queue_dora_reveal(snapshot, after_action=True)
         snapshot_state.persist(snapshot)
-        result, _ = service.REVIEW_SESSION.create_special_snapshot(snapshot, "hora", "tsumo")
+        result, _ = service.ROUND_ACTIONS.create_special_snapshot(snapshot, "hora", "tsumo")
         self.assertEqual(result["doraIndicators"], ["9m", "9m"])
         self.assertIn("Rinshan Kaihou", result["lastAction"]["yaku"])
         self.assertEqual(result["lastAction"]["han"], 2)

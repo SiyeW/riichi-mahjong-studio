@@ -2,7 +2,7 @@ import copy
 from itertools import combinations, product
 
 from . import snapshot_state
-from .rule_kernel import get_valid_riichi_discards, has_kan_capacity, wall_remaining
+from .rule_kernel import get_ankan_candidates, get_valid_riichi_discards, has_kan_capacity, wall_remaining
 from .seat import normalize_seat
 from .service_helpers import (
     actor_just_drew,
@@ -13,6 +13,29 @@ from .service_helpers import (
     sort_tiles,
     unique_preserving_order,
 )
+
+
+def _discard_choices(hand, actor, drawn, *, riichi=False, allowed=None, forbidden=()):
+    prefix = "Riichi " if riichi else ""
+    actions = []
+    for tile in unique_preserving_order(hand):
+        family = normalize_tile_family(tile)
+        if family in forbidden or (allowed is not None and family not in allowed):
+            continue
+        choice = {"id": f"dahai:{tile}", "type": "dahai", "actor": actor,
+                  "pai": tile, "label": f"{prefix}Discard {tile}"}
+        if riichi:
+            choice["riichi"] = True
+        if tile == drawn:
+            duplicate = hand.count(tile) > 1
+            actions.append({**choice, "id": choice["id"] + (":tsumo" if duplicate else ""),
+                            "tsumogiri": True, "label": f"{prefix}Tsumogiri {tile}"})
+            if not duplicate:
+                continue
+        actions.append(choice)
+    return actions
+
+
 def build_legal_actions(
     snapshot,
     controlled_seat,
@@ -21,8 +44,6 @@ def build_legal_actions(
     can_declare_tsumo,
     can_declare_riichi,
     can_declare_kyuushu_kyuuhai,
-    get_ankan_candidates,
-    get_legal_kan_actions,
     reaction_candidates,
     debug=None,
 ):
@@ -39,158 +60,33 @@ def build_legal_actions(
         if is_riichi and snapshot.get("riichiDiscardState") in {"pending_pause", "tsumogiri"}:
             return []
 
-        if is_riichi and actor_just_drew(snapshot, actor):
-            kan_actions = get_legal_kan_actions(snapshot, actor)
-            valid_candidates = set(get_ankan_candidates(snapshot, actor))
-            actions = [
-                {
-                    "id": f"kan:{entry['variant']}",
-                    "type": entry["type"],
-                    "variant": entry["variant"],
-                    "actor": actor,
-                    "label": entry["label"],
-                    "pai": entry.get("pai"),
-                    "consumed": copy.deepcopy(entry.get("consumed") or []),
-                }
-                for entry in kan_actions
-                if entry["type"] == "ankan"
-                and normalize_tile_family(entry.get("pai", "")) in valid_candidates
-            ]
-            if actions:
-                action_history = snapshot.get("actionHistory") or []
-                last_action = action_history[-1] if action_history else {}
-                drawn_tile = (
-                    str(last_action.get("pai") or "")
-                    if last_action.get("type") == "tsumo"
-                    and int(last_action.get("actor", -1)) == actor
-                    else ""
-                )
-                actions.append({
-                    "id": "riichi_ankan:skip",
-                    "type": "none",
-                    "variant": "skip_ankan",
-                    "actor": actor,
-                    "pai": drawn_tile,
-                    "tsumogiri": True,
-                    "label": "Skip (Tsumogiri)",
-                })
-                if can_declare_tsumo(snapshot, actor):
-                    actions.insert(0, {
-                        "id": "hora:tsumo", "type": "hora", "variant": "tsumo",
-                        "actor": actor, "label": "Tsumo",
-                    })
-                return actions
-
-        if is_riichi:
-            if actor_just_drew(snapshot, actor) and can_declare_tsumo(snapshot, actor):
-                hand = snapshot.get("hands", [[], [], [], []])[actor]
-                action_history = snapshot.get("actionHistory") or []
-                drawn_tile = ""
-                if action_history:
-                    last_action = action_history[-1]
-                    if last_action.get("type") == "tsumo" and int(last_action.get("actor", -1)) == actor:
-                        drawn_tile = str(last_action.get("pai") or "")
-                if not drawn_tile and hand:
-                    drawn_tile = hand[-1]
-                actions = [
-                    {
-                        "id": "hora:tsumo",
-                        "type": "hora",
-                        "variant": "tsumo",
-                        "actor": actor,
-                        "label": "Tsumo",
-                    }
-                ]
-                if drawn_tile and drawn_tile in hand:
-                    actions.append({
-                        "id": f"dahai:{drawn_tile}",
-                        "type": "dahai",
-                        "actor": actor,
-                        "pai": drawn_tile,
-                        "label": f"Tsumogiri {drawn_tile}",
-                        "tsumogiri": True,
-                    })
-                return actions
-            return []
-
         can_use_drawn_tile_options = actor_just_drew(snapshot, actor)
-
-        hand = list(snapshot.get("hands", [[], [], [], []])[actor])
-        drawn_tile = ""
-        if can_use_drawn_tile_options:
-            action_history = snapshot.get("actionHistory") or []
-            if action_history:
-                last_action = action_history[-1]
-                if last_action.get("type") == "tsumo" and int(last_action.get("actor", -1)) == actor:
-                    drawn_tile = str(last_action.get("pai") or "")
-            if not drawn_tile and hand:
-                drawn_tile = hand[-1]
-
-        unique_tiles = unique_preserving_order(hand)
-        forbidden_families = get_forbidden_discard_families_after_self_furo(snapshot, actor)
-        actions = []
-        for tile in unique_tiles:
-            if normalize_tile_family(tile) in forbidden_families:
-                continue
-            count_in_hand = hand.count(tile)
-            is_drawn_tile = (
-                can_use_drawn_tile_options
-                and drawn_tile
-                and str(tile) == str(drawn_tile)
-            )
-            # When the drawn tile face has duplicates, split into tsumogiri vs hand-discard
-            if is_drawn_tile and count_in_hand > 1:
+        drawn_tile = snapshot_state.drawn_tile(snapshot, actor) if can_use_drawn_tile_options else None
+        hand = snapshot.get("hands", [[], [], [], []])[actor]
+        tsumo = {"id": "hora:tsumo", "type": "hora", "variant": "tsumo", "actor": actor, "label": "Tsumo"}
+        if is_riichi:
+            if not drawn_tile:
+                return []
+            actions = [tsumo] if can_declare_tsumo(snapshot, actor) else []
+            kans = get_legal_kan_actions(snapshot, actor)
+            if kans:
+                actions.extend({**entry, "actor": actor, "id": f"kan:{entry['variant']}"} for entry in kans)
                 actions.append({
-                    "id": f"dahai:{tile}:tsumo",
-                    "type": "dahai",
-                    "actor": actor,
-                    "pai": tile,
-                    "label": f"Tsumogiri {tile}",
-                    "tsumogiri": True,
+                    "id": "riichi_ankan:skip", "type": "none", "variant": "skip_ankan",
+                    "actor": actor, "pai": drawn_tile, "tsumogiri": True, "label": "Skip (Tsumogiri)",
                 })
-                # Hand-discard of the old copy (not the drawn one)
-                actions.append({
-                    "id": f"dahai:{tile}",
-                    "type": "dahai",
-                    "actor": actor,
-                    "pai": tile,
-                    "label": f"Discard {tile}",
-                })
-            else:
-                action = {
-                    "id": f"dahai:{tile}",
-                    "type": "dahai",
-                    "actor": actor,
-                    "pai": tile,
-                    "label": f"Discard {tile}",
-                }
-                if is_drawn_tile:
-                    action["label"] = f"Tsumogiri {tile}"
-                    action["tsumogiri"] = True
-                actions.append(action)
+            elif actions and drawn_tile in hand:
+                actions.extend(_discard_choices([drawn_tile], actor, drawn_tile))
+            return actions
+
+        actions = _discard_choices(hand, actor, drawn_tile,
+                                   forbidden=get_forbidden_discard_families_after_self_furo(snapshot, actor))
         player_state = build_player_state(snapshot, actor) if can_use_drawn_tile_options else None
         if can_use_drawn_tile_options and can_declare_tsumo(snapshot, actor, state=player_state):
-            actions.append(
-                {
-                    "id": "hora:tsumo",
-                    "type": "hora",
-                    "variant": "tsumo",
-                    "actor": actor,
-                    "label": "Tsumo",
-                }
-            )
+            actions.append(tsumo)
         if can_use_drawn_tile_options:
-            for entry in get_legal_kan_actions(snapshot, actor):
-                action = {
-                    "id": f"kan:{entry['variant']}",
-                    "type": entry["type"],
-                    "variant": entry["variant"],
-                    "actor": actor,
-                    "label": entry["label"],
-                    "pai": entry.get("pai"),
-                    "consumed": copy.deepcopy(entry.get("consumed") or []),
-                }
-                actions.append(action)
+            actions.extend({**entry, "actor": actor, "id": f"kan:{entry['variant']}"}
+                           for entry in get_legal_kan_actions(snapshot, actor))
         if can_use_drawn_tile_options and can_declare_riichi(snapshot, actor, state=player_state):
             actions.append(
                 {
@@ -232,53 +128,8 @@ def build_legal_actions(
         actor = snapshot["currentActor"]
         if actor != controlled_seat:
             return []
-        valid_families = set(get_valid_riichi_discards(snapshot, actor))
-        hand = list(snapshot["hands"][actor])
-        unique_tiles = unique_preserving_order(hand)
-        action_history = snapshot.get("actionHistory") or []
-        drawn_tile = ""
-        if action_history:
-            last_action = action_history[-1]
-            if last_action.get("type") == "tsumo" and int(last_action.get("actor", -1)) == actor:
-                drawn_tile = str(last_action.get("pai") or "")
-        if not drawn_tile and hand:
-            drawn_tile = str(hand[-1])
-        actions = []
-        for tile in unique_tiles:
-            if normalize_tile_family(tile) not in valid_families:
-                continue
-            is_drawn_tile = bool(drawn_tile and tile == drawn_tile)
-            if is_drawn_tile and hand.count(tile) > 1:
-                actions.append({
-                    "id": f"dahai:{tile}:tsumo",
-                    "type": "dahai",
-                    "actor": actor,
-                    "pai": tile,
-                    "label": f"Riichi Tsumogiri {tile}",
-                    "riichi": True,
-                    "tsumogiri": True,
-                })
-                actions.append({
-                    "id": f"dahai:{tile}",
-                    "type": "dahai",
-                    "actor": actor,
-                    "pai": tile,
-                    "label": f"Riichi Discard {tile}",
-                    "riichi": True,
-                })
-                continue
-            action = {
-                "id": f"dahai:{tile}",
-                "type": "dahai",
-                "actor": actor,
-                "pai": tile,
-                "label": f"Riichi Discard {tile}",
-                "riichi": True,
-            }
-            if is_drawn_tile:
-                action["tsumogiri"] = True
-            actions.append(action)
-        return actions
+        return _discard_choices(snapshot["hands"][actor], actor, snapshot_state.drawn_tile(snapshot, actor),
+                                riichi=True, allowed=set(get_valid_riichi_discards(snapshot, actor)))
 
     return []
 
@@ -295,8 +146,10 @@ def get_legal_kan_actions(snapshot, actor):
     for tile in hand:
         grouped_hand.setdefault(normalize_tile_family(tile), []).append(tile)
 
+    riichi = snapshot["riichiAccepted"][actor]
+    valid = get_ankan_candidates(snapshot, actor) if riichi else None
     for family, tiles in grouped_hand.items():
-        if len(tiles) >= 4:
+        if len(tiles) == 4 and (valid is None or family in valid):
             actual_tiles = tiles[:4]
             actions.append(
                 {
@@ -308,6 +161,8 @@ def get_legal_kan_actions(snapshot, actor):
                 }
             )
 
+    if riichi:
+        return actions
     for meld in melds:
         if meld.get("type") != "pon":
             continue
